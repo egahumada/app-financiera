@@ -4,9 +4,16 @@
 const STORAGE_CONFIG_KEY = 'mcf_supabase_config';
 
 export const DEFAULT_CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://pavmpepyblnamubznosm.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_0PQZijFMYnW6n_LC8xGymA_WYOPZqIJ',
 };
+
+function normalizeSupabaseUrl(rawUrl) {
+  return String(rawUrl ?? '')
+    .trim()
+    .replace(/\/rest\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+}
 
 export function getSupabaseConfig() {
   let runtimeOverride = null;
@@ -26,14 +33,12 @@ export function getSupabaseConfig() {
       ? globalThis.__MCF_CONFIG__
       : null;
 
-  const url = String(
+  const url = normalizeSupabaseUrl(
     globalOverride?.SUPABASE_URL ??
       runtimeOverride?.SUPABASE_URL ??
       DEFAULT_CONFIG.SUPABASE_URL ??
       ''
-  )
-    .trim()
-    .replace(/\/+$/, '');
+  );
 
   const anonKey = String(
     globalOverride?.SUPABASE_ANON_KEY ??
@@ -57,7 +62,7 @@ export function getSupabaseConfig() {
 }
 
 export function saveRuntimeSupabaseConfig({ SUPABASE_URL, SUPABASE_ANON_KEY }) {
-  const cleanUrl = String(SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+  const cleanUrl = normalizeSupabaseUrl(SUPABASE_URL);
   const cleanKey = String(SUPABASE_ANON_KEY ?? '').trim();
 
   if (!cleanUrl && !cleanKey) {

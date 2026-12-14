@@ -109,8 +109,12 @@ export class SupabaseClient {
       'Content-Type': 'application/json',
       ...extra,
     };
-    const token = useAuthToken ? this.getAccessToken() || this.anonKey : this.anonKey;
-    headers.Authorization = `Bearer ${token}`;
+    const authToken = useAuthToken ? this.getAccessToken() : null;
+    if (authToken) {
+      headers.Authorization = `Bearer ${authToken}`;
+    } else if (this.anonKey && !/^sb_publishable_/i.test(this.anonKey)) {
+      headers.Authorization = `Bearer ${this.anonKey}`;
+    }
     return headers;
   }
 

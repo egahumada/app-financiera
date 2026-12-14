@@ -236,7 +236,7 @@ async function runSuiteOnBrowser(browserType, name, baseUrl, launchOpts = {}) {
 
   // Abrir y cerrar modal de cuenta Supabase y selector de meses
   await page.click('#account-header-btn');
-  await page.waitForSelector('#supabase-config-form');
+  await page.waitForSelector('#auth-form, #supabase-config-form');
   await page.click('[data-modal-close]');
   await page.waitForSelector('#modal-root', { state: 'hidden' });
 
