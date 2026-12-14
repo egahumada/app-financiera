@@ -1,0 +1,12 @@
+{
+  "name": "mi-control-financiero",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplicación personal de control financiero en CLP — Etapa 1",
+  "type": "module",
+  "scripts": {
+    "test:unit": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs",
+    "test:e2e": "node tests/e2e.mjs",
+    "test": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs && node tests/e2e.mjs"
+  }
+}
