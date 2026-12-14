@@ -5,8 +5,8 @@
   "description": "Aplicación personal de control financiero en CLP — Etapa 1",
   "type": "module",
   "scripts": {
-    "test:unit": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs",
-    "test:e2e": "node tests/e2e.mjs",
-    "test": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs && node tests/e2e.mjs"
+    "test:unit": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs tests/stage2.test.mjs",
+    "test:e2e": "node tests/e2e.mjs && node tests/e2e_stage2.mjs",
+    "test": "node --test tests/domain.test.mjs tests/repository.test.mjs tests/supabase-sync.test.mjs tests/stage2.test.mjs && node tests/e2e.mjs && node tests/e2e_stage2.mjs"
   }
 }

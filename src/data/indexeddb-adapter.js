@@ -1,11 +1,13 @@
 // Adaptador de persistencia IndexedDB con respaldo en memoria para entornos de prueba Node.
 
 const DB_NAME = 'mi_control_financiero_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = [
   { name: 'financial_periods', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
   { name: 'incomes', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }] },
+  { name: 'expenses', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }, { name: 'category', keyPath: 'category', unique: false }] },
+  { name: 'category_budgets', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }] },
   { name: 'bill_templates', keyPath: 'id', indexes: [] },
   { name: 'bill_instances', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }] },
   { name: 'bill_payments', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }, { name: 'bill_instance_id', keyPath: 'bill_instance_id', unique: false }] },

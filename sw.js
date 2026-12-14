@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mcf-etapa1-v1';
+const CACHE_NAME = 'mcf-etapa2-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -18,7 +18,9 @@ const ASSETS = [
   './src/ui/modals.js',
   './src/ui/views/inicio.js',
   './src/ui/views/ingresos.js',
+  './src/ui/views/gastos.js',
   './src/ui/views/cuentas.js',
+  './src/ui/views/presupuesto.js',
   './src/ui/views/historial.js',
 ];
 

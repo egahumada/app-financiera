@@ -4,9 +4,14 @@ import {
   BILL_CATEGORIES,
   BILL_STATUS,
   BILL_TYPES,
+  EXPENSE_CATEGORIES,
   INCOME_CONCEPTS,
+  PAYMENT_METHODS,
   SAMPLE_BILL_DEFINITIONS,
   buildBillInstanceFromTemplate,
+  buildPeriodComparison,
+  buildUnifiedMovements,
+  calculateCategoryBudgets,
   calculatePeriodSummary,
 } from '../domain/finance.js';
 import {
@@ -105,15 +110,25 @@ export class FinanceRepository {
   }
 
   async getState({ referenceDate = getTodayISO() } = {}) {
-    const [periodsRaw, incomesRaw, templatesRaw, billsRaw, paymentsRaw, activeMeta] =
-      await Promise.all([
-        this.storage.getAll('financial_periods'),
-        this.storage.getAll('incomes'),
-        this.storage.getAll('bill_templates'),
-        this.storage.getAll('bill_instances'),
-        this.storage.getAll('bill_payments'),
-        this.storage.getByKey('meta', 'active_period_id'),
-      ]);
+    const [
+      periodsRaw,
+      incomesRaw,
+      expensesRaw,
+      budgetsRaw,
+      templatesRaw,
+      billsRaw,
+      paymentsRaw,
+      activeMeta,
+    ] = await Promise.all([
+      this.storage.getAll('financial_periods'),
+      this.storage.getAll('incomes'),
+      this.storage.getAll('expenses'),
+      this.storage.getAll('category_budgets'),
+      this.storage.getAll('bill_templates'),
+      this.storage.getAll('bill_instances'),
+      this.storage.getAll('bill_payments'),
+      this.storage.getByKey('meta', 'active_period_id'),
+    ]);
 
     const periods = [...periodsRaw].sort((a, b) => b.month_key.localeCompare(a.month_key));
     const activePeriod =
@@ -125,6 +140,16 @@ export class FinanceRepository {
       ? incomesRaw
           .filter((i) => i.period_id === activePeriod.id)
           .sort((a, b) => b.income_date.localeCompare(a.income_date))
+      : [];
+
+    const periodExpenses = activePeriod
+      ? expensesRaw
+          .filter((e) => e.period_id === activePeriod.id)
+          .sort((a, b) => b.expense_date.localeCompare(a.expense_date))
+      : [];
+
+    const periodBudgets = activePeriod
+      ? budgetsRaw.filter((b) => b.period_id === activePeriod.id)
       : [];
 
     const periodBills = activePeriod
@@ -142,13 +167,22 @@ export class FinanceRepository {
     const summary = calculatePeriodSummary({
       incomes: periodIncomes,
       bills: periodBills,
+      expenses: periodExpenses,
       referenceDate,
+    });
+
+    const categoryBudgets = calculateCategoryBudgets({
+      budgets: periodBudgets,
+      expenses: periodExpenses,
     });
 
     const allPeriodSummaries = periods.map((period) => {
       const pIncomes = incomesRaw
         .filter((i) => i.period_id === period.id)
         .sort((a, b) => b.income_date.localeCompare(a.income_date));
+      const pExpenses = expensesRaw
+        .filter((e) => e.period_id === period.id)
+        .sort((a, b) => b.expense_date.localeCompare(a.expense_date));
       const pBills = billsRaw
         .filter((b) => b.period_id === period.id)
         .sort((a, b) => a.due_date.localeCompare(b.due_date) || a.name.localeCompare(b.name));
@@ -156,28 +190,58 @@ export class FinanceRepository {
       return {
         period,
         incomes: pIncomes,
+        expenses: pExpenses,
         bills: pBills,
         payments: pPayments,
         summary: calculatePeriodSummary({
           incomes: pIncomes,
           bills: pBills,
+          expenses: pExpenses,
           referenceDate,
         }),
       };
     });
 
+    const movements = buildUnifiedMovements({
+      incomes: incomesRaw,
+      expenses: expensesRaw,
+      bills: billsRaw,
+      periods,
+    });
+
+    const periodComparison = buildPeriodComparison(
+      allPeriodSummaries,
+      activePeriod?.id || null
+    );
+
+    const isConfigured = Boolean(this.supabase?.isConfigured);
+    const isAuthenticated = this._isCloudReady;
+    const cloudState = !isConfigured
+      ? 'not_configured'
+      : !isAuthenticated
+      ? 'unauthenticated'
+      : this._lastSyncError
+      ? 'error'
+      : 'synced';
+
     return {
       periods,
       activePeriod,
       incomes: periodIncomes,
+      expenses: periodExpenses,
+      budgets: periodBudgets,
+      categoryBudgets,
       bills: periodBills,
       templates,
       payments: periodPayments,
+      movements,
+      periodComparison,
       summary,
       allPeriodSummaries,
       cloudStatus: {
-        configured: Boolean(this.supabase?.isConfigured),
-        authenticated: this._isCloudReady,
+        configured: isConfigured,
+        authenticated: isAuthenticated,
+        state: cloudState,
         userEmail: this.supabase?.getUser()?.email || null,
         lastSyncAt: this._lastSyncAt,
         lastSyncError: this._lastSyncError,
@@ -735,6 +799,270 @@ export class FinanceRepository {
   }
 
   // --------------------------------------------------------------------------
+  // GASTOS (ETAPA 2)
+  // --------------------------------------------------------------------------
+
+  async _resolvePeriodForDate(isoDate, fallbackPeriodId = null) {
+    const monthKey = String(isoDate || '').slice(0, 7);
+    if (/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) {
+      const existing = await this.storage.getAll('financial_periods');
+      const match = existing.find((p) => p.month_key === monthKey);
+      if (match) return match;
+      const created = await this.createPeriod(monthKey, {
+        generateRecurring: true,
+        setAsActive: false,
+      });
+      return created.period;
+    }
+    if (fallbackPeriodId) {
+      return this.storage.getByKey('financial_periods', fallbackPeriodId);
+    }
+    const activeMeta = await this.storage.getByKey('meta', 'active_period_id');
+    return this.storage.getByKey('financial_periods', activeMeta?.value);
+  }
+
+  async addExpense({
+    periodId,
+    expenseDate,
+    description,
+    category,
+    amount,
+    paymentMethod = 'Débito',
+  }) {
+    const cleanDate = String(expenseDate || getTodayISO()).trim();
+    if (!isValidISODate(cleanDate)) {
+      throw new Error('La fecha del gasto no es válida.');
+    }
+
+    const period = periodId
+      ? await this.storage.getByKey('financial_periods', periodId)
+      : await this._resolvePeriodForDate(cleanDate);
+    if (!period) throw new Error('Período financiero no encontrado.');
+
+    const cleanDesc = String(description ?? '').trim();
+    if (!cleanDesc) {
+      throw new Error('Ingresa una descripción para el gasto.');
+    }
+
+    const cleanCategory = String(category ?? '').trim();
+    if (!EXPENSE_CATEGORIES.includes(cleanCategory)) {
+      throw new Error('Selecciona una categoría de gasto válida.');
+    }
+
+    const numericAmount = Math.round(Number(amount));
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      throw new Error('El monto del gasto debe ser mayor a $0 CLP.');
+    }
+
+    const cleanMethod = PAYMENT_METHODS.includes(paymentMethod)
+      ? paymentMethod
+      : 'Débito';
+
+    const record = {
+      id: this.idGenerator(),
+      period_id: period.id,
+      expense_date: cleanDate,
+      description: cleanDesc,
+      category: cleanCategory,
+      amount: numericAmount,
+      payment_method: cleanMethod,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('expenses', record);
+    await this._cloudUpsert('expenses', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  async updateExpense(expenseId, patch = {}) {
+    const existing = await this.storage.getByKey('expenses', expenseId);
+    if (!existing) throw new Error('No se encontró el gasto.');
+
+    const expenseDate =
+      patch.expense_date !== undefined
+        ? String(patch.expense_date).trim()
+        : patch.expenseDate !== undefined
+        ? String(patch.expenseDate).trim()
+        : existing.expense_date;
+    if (!isValidISODate(expenseDate)) {
+      throw new Error('La fecha del gasto no es válida.');
+    }
+
+    const description =
+      patch.description !== undefined
+        ? String(patch.description).trim()
+        : existing.description;
+    if (!description) {
+      throw new Error('La descripción del gasto es obligatoria.');
+    }
+
+    const category =
+      patch.category !== undefined
+        ? String(patch.category).trim()
+        : existing.category;
+    if (!EXPENSE_CATEGORIES.includes(category)) {
+      throw new Error('Categoría de gasto inválida.');
+    }
+
+    const amount =
+      patch.amount !== undefined
+        ? Math.round(Number(patch.amount))
+        : existing.amount;
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('El monto del gasto debe ser mayor a $0 CLP.');
+    }
+
+    const rawMethod =
+      patch.payment_method ?? patch.paymentMethod ?? existing.payment_method;
+    const paymentMethod = PAYMENT_METHODS.includes(rawMethod) ? rawMethod : 'Débito';
+
+    let periodId = existing.period_id;
+    if (expenseDate.slice(0, 7) !== String(existing.expense_date).slice(0, 7)) {
+      const targetPeriod = await this._resolvePeriodForDate(expenseDate, existing.period_id);
+      if (targetPeriod) periodId = targetPeriod.id;
+    }
+
+    const updated = {
+      ...existing,
+      period_id: periodId,
+      expense_date: expenseDate,
+      description,
+      category,
+      amount,
+      payment_method: paymentMethod,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('expenses', updated);
+    await this._cloudUpsert('expenses', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async deleteExpense(expenseId) {
+    const existing = await this.storage.getByKey('expenses', expenseId);
+    if (!existing) return false;
+    await this.storage.delete('expenses', expenseId);
+    await this._cloudDelete('expenses', `id=eq.${encodeURIComponent(expenseId)}`);
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // PRESUPUESTOS POR CATEGORÍA (ETAPA 2)
+  // --------------------------------------------------------------------------
+
+  async setCategoryBudget({ periodId, category, budgetAmount }) {
+    const targetPeriodId =
+      periodId || (await this.storage.getByKey('meta', 'active_period_id'))?.value;
+    const period = await this.storage.getByKey('financial_periods', targetPeriodId);
+    if (!period) throw new Error('Período financiero no encontrado.');
+
+    const cleanCategory = String(category ?? '').trim();
+    if (!EXPENSE_CATEGORIES.includes(cleanCategory)) {
+      throw new Error('Selecciona una categoría válida.');
+    }
+
+    const numericBudget = Math.round(Number(budgetAmount));
+    if (!Number.isFinite(numericBudget) || numericBudget < 0) {
+      throw new Error('El presupuesto debe ser un monto igual o mayor a $0 CLP.');
+    }
+
+    const existingAll = await this.storage.getByIndex(
+      'category_budgets',
+      'period_id',
+      period.id
+    );
+    const existing = existingAll.find((b) => b.category === cleanCategory);
+
+    const record = existing
+      ? {
+          ...existing,
+          budget_amount: numericBudget,
+          updated_at: nowISO(),
+        }
+      : {
+          id: this.idGenerator(),
+          period_id: period.id,
+          category: cleanCategory,
+          budget_amount: numericBudget,
+          created_at: nowISO(),
+          updated_at: nowISO(),
+        };
+
+    await this.storage.put('category_budgets', record);
+    await this._cloudUpsert('category_budgets', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  async deleteCategoryBudget(budgetId) {
+    const existing = await this.storage.getByKey('category_budgets', budgetId);
+    if (!existing) return false;
+    await this.storage.delete('category_budgets', budgetId);
+    await this._cloudDelete('category_budgets', `id=eq.${encodeURIComponent(budgetId)}`);
+    return true;
+  }
+
+  async copyPreviousMonthBudgets({ targetPeriodId } = {}) {
+    const activeId =
+      targetPeriodId || (await this.storage.getByKey('meta', 'active_period_id'))?.value;
+    const periods = (await this.storage.getAll('financial_periods')).sort((a, b) =>
+      a.month_key.localeCompare(b.month_key)
+    );
+    const idx = periods.findIndex((p) => p.id === activeId);
+    if (idx <= 0) {
+      throw new Error('No hay un mes anterior para copiar presupuestos.');
+    }
+
+    const prevPeriod = periods[idx - 1];
+    const prevBudgets = await this.storage.getByIndex(
+      'category_budgets',
+      'period_id',
+      prevPeriod.id
+    );
+    if (!prevBudgets.length) {
+      throw new Error(`El período ${prevPeriod.label} no tiene presupuestos configurados.`);
+    }
+
+    const targetExisting = await this.storage.getByIndex(
+      'category_budgets',
+      'period_id',
+      activeId
+    );
+    const existingByCategory = new Map(targetExisting.map((b) => [b.category, b]));
+
+    const upserted = [];
+    for (const prev of prevBudgets) {
+      const existing = existingByCategory.get(prev.category);
+      const record = existing
+        ? {
+            ...existing,
+            budget_amount: prev.budget_amount,
+            updated_at: nowISO(),
+          }
+        : {
+            id: this.idGenerator(),
+            period_id: activeId,
+            category: prev.category,
+            budget_amount: prev.budget_amount,
+            created_at: nowISO(),
+            updated_at: nowISO(),
+          };
+      upserted.push(record);
+    }
+
+    if (upserted.length > 0) {
+      await this.storage.putMany('category_budgets', upserted);
+      await this._cloudUpsert(
+        'category_budgets',
+        upserted.map((b) => this._withUser(b)),
+        'id'
+      );
+    }
+
+    return upserted.length;
+  }
+
+  // --------------------------------------------------------------------------
   // SINCRONIZACIÓN Y RESPALDO SUPABASE
   // --------------------------------------------------------------------------
 
@@ -788,9 +1116,27 @@ export class FinanceRepository {
         this.supabase.select('bill_payments', `${filter}`),
       ]);
 
+    let stage2SchemaMissing = false;
+    let cloudExpenses = [];
+    let cloudBudgets = [];
+    try {
+      [cloudExpenses, cloudBudgets] = await Promise.all([
+        this.supabase.select('expenses', `${filter}`),
+        this.supabase.select('category_budgets', `${filter}`),
+      ]);
+    } catch (err) {
+      if (err.status === 404 || /PGRST205|does not exist|not found/i.test(err.message)) {
+        stage2SchemaMissing = true;
+      } else {
+        throw err;
+      }
+    }
+
     const localPeriods = await this.storage.getAll('financial_periods');
     const localTemplates = await this.storage.getAll('bill_templates');
     const localIncomes = await this.storage.getAll('incomes');
+    const localExpenses = await this.storage.getAll('expenses');
+    const localBudgets = await this.storage.getAll('category_budgets');
     const localBills = await this.storage.getAll('bill_instances');
     const localPayments = await this.storage.getAll('bill_payments');
 
@@ -829,6 +1175,22 @@ export class FinanceRepository {
           { onConflict: 'id' }
         );
       }
+      if (!stage2SchemaMissing) {
+        if (localExpenses.length) {
+          await this.supabase.upsert(
+            'expenses',
+            localExpenses.map((e) => this._withUser(e)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localBudgets.length) {
+          await this.supabase.upsert(
+            'category_budgets',
+            localBudgets.map((b) => this._withUser(b)),
+            { onConflict: 'id' }
+          );
+        }
+      }
     } else if (cloudPeriods.length > 0) {
       // Sincronizar desde la nube hacia el caché local
       await this.storage.clearStore('bill_payments');
@@ -843,6 +1205,13 @@ export class FinanceRepository {
       await this.storage.putMany('bill_instances', cloudBills);
       await this.storage.putMany('bill_payments', cloudPayments);
 
+      if (!stage2SchemaMissing) {
+        await this.storage.clearStore('expenses');
+        await this.storage.clearStore('category_budgets');
+        await this.storage.putMany('expenses', cloudExpenses);
+        await this.storage.putMany('category_budgets', cloudBudgets);
+      }
+
       const activeMeta = await this.storage.getByKey('meta', 'active_period_id');
       if (!cloudPeriods.some((p) => p.id === activeMeta?.value)) {
         await this.storage.put('meta', { key: 'active_period_id', value: cloudPeriods[0].id });
@@ -850,26 +1219,32 @@ export class FinanceRepository {
     }
 
     this._lastSyncAt = nowISO();
-    this._lastSyncError = null;
+    this._lastSyncError = stage2SchemaMissing
+      ? 'Falta ejecutar supabase/stage2_expenses_budgets.sql en Supabase para sincronizar gastos y presupuestos.'
+      : null;
     return this.getState();
   }
 
   async exportBackupJSON() {
-    const [periods, templates, incomes, bills, payments] = await Promise.all([
+    const [periods, templates, incomes, expenses, budgets, bills, payments] = await Promise.all([
       this.storage.getAll('financial_periods'),
       this.storage.getAll('bill_templates'),
       this.storage.getAll('incomes'),
+      this.storage.getAll('expenses'),
+      this.storage.getAll('category_budgets'),
       this.storage.getAll('bill_instances'),
       this.storage.getAll('bill_payments'),
     ]);
     return JSON.stringify(
       {
         app: 'mi-control-financiero',
-        stage: 1,
+        stage: 2,
         exported_at: nowISO(),
         financial_periods: periods,
         bill_templates: templates,
         incomes,
+        expenses,
+        category_budgets: budgets,
         bill_instances: bills,
         bill_payments: payments,
       },

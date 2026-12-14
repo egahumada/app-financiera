@@ -661,10 +661,10 @@ body {
   z-index: 30;
   background: var(--surface);
   border-top: 1px solid var(--border);
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
 }
 
 .nav-item {
@@ -672,16 +672,30 @@ body {
   border: none;
   background: transparent;
   color: var(--text-soft);
-  border-radius: 12px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  font-size: 0.75rem;
+  font-size: 0.68rem;
   font-weight: 600;
   cursor: pointer;
-  padding: 4px;
+  padding: 4px 2px;
+  min-width: 0;
+}
+
+.nav-item span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+@media (min-width: 520px) {
+  .nav-item {
+    font-size: 0.75rem;
+  }
 }
 
 .nav-item.is-active {
@@ -914,3 +928,125 @@ body {
 .toast.is-success {
   background: #065f46;
 }
+
+/* Etapa 2: Gastos, Presupuestos, Distribución y Filtros */
+.action-row-3 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (min-width: 540px) {
+  .action-row-3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.category-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.category-bar-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.category-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+
+.category-bar-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.category-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 0.25s ease;
+}
+
+.category-bar-fill.is-warning {
+  background: var(--warning);
+}
+
+.category-bar-fill.is-danger {
+  background: var(--danger);
+}
+
+.category-bar-fill.is-success {
+  background: var(--success);
+}
+
+.budget-card.is-exceeded {
+  border-left: 4px solid var(--danger);
+}
+
+.budget-card.is-reached,
+.budget-card.is-warning {
+  border-left: 4px solid var(--warning);
+}
+
+.budget-card.is-ok {
+  border-left: 4px solid var(--success);
+}
+
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (min-width: 560px) {
+  .filter-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.filter-grid .field input,
+.filter-grid .field select {
+  min-height: 42px;
+  font-size: 0.9rem;
+  padding: 6px 10px;
+}
+
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.delta-up {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.delta-down {
+  color: var(--success);
+  font-weight: 700;
+}
+
+.delta-positive {
+  color: var(--success);
+  font-weight: 700;
+}
+
+.delta-negative {
+  color: var(--danger);
+  font-weight: 700;
+}
+

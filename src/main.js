@@ -5,19 +5,31 @@ import { SupabaseClient } from './data/supabase-client.js';
 import {
   openAccountModal,
   openBillModal,
+  openBudgetModal,
+  openExpenseModal,
   openIncomeModal,
   openMonthModal,
   openPayBillModal,
 } from './ui/modals.js';
 import { showToast } from './ui/toast.js';
 import { renderCuentasView } from './ui/views/cuentas.js';
+import { renderGastosView } from './ui/views/gastos.js';
 import { renderHistorialView } from './ui/views/historial.js';
 import { renderIngresosView } from './ui/views/ingresos.js';
 import { renderInicioView } from './ui/views/inicio.js';
+import { renderPresupuestoView } from './ui/views/presupuesto.js';
 
 const uiState = {
   tab: 'inicio',
   billFilter: 'all',
+  expenseCategoryFilter: 'all',
+  historyFilters: {
+    month: 'all',
+    year: 'all',
+    category: 'all',
+    type: 'all',
+    query: '',
+  },
   expandedHistoryPeriodId: null,
   state: null,
 };
@@ -50,8 +62,10 @@ function updateHeader() {
   if (dot) {
     const cloud = uiState.state?.cloudStatus;
     dot.className = 'account-dot';
-    if (cloud?.authenticated) {
-      dot.classList.add(cloud.lastSyncError ? 'is-warning' : 'is-online');
+    if (cloud?.state === 'synced') {
+      dot.classList.add('is-online');
+    } else if (cloud?.state === 'error' || cloud?.state === 'unauthenticated') {
+      dot.classList.add('is-warning');
     }
   }
 }
@@ -68,19 +82,51 @@ function updateNav() {
   });
 }
 
-function renderActiveView() {
+function renderActiveView({ preserveSearchFocus = false } = {}) {
   const main = document.getElementById('app-main');
   if (!main || !uiState.state) return;
+
+  const activeEl = document.activeElement;
+  const searchSelStart =
+    preserveSearchFocus && activeEl?.id === 'history-search' ? activeEl.selectionStart : null;
+  const searchSelEnd =
+    preserveSearchFocus && activeEl?.id === 'history-search' ? activeEl.selectionEnd : null;
 
   updateHeader();
   updateNav();
 
-  const { activePeriod, incomes, bills, summary, allPeriodSummaries } = uiState.state;
+  const {
+    activePeriod,
+    periods,
+    incomes,
+    expenses,
+    categoryBudgets,
+    bills,
+    movements,
+    periodComparison,
+    summary,
+    allPeriodSummaries,
+    cloudStatus,
+  } = uiState.state;
 
   if (uiState.tab === 'inicio') {
-    main.innerHTML = renderInicioView({ activePeriod, bills, summary });
+    main.innerHTML = renderInicioView({
+      activePeriod,
+      bills,
+      summary,
+      categoryBudgets,
+      periodComparison,
+      cloudStatus,
+    });
   } else if (uiState.tab === 'ingresos') {
     main.innerHTML = renderIngresosView({ activePeriod, incomes, summary });
+  } else if (uiState.tab === 'gastos') {
+    main.innerHTML = renderGastosView({
+      activePeriod,
+      expenses,
+      summary,
+      expenseCategoryFilter: uiState.expenseCategoryFilter,
+    });
   } else if (uiState.tab === 'cuentas') {
     main.innerHTML = renderCuentasView({
       activePeriod,
@@ -88,12 +134,29 @@ function renderActiveView() {
       summary,
       billFilter: uiState.billFilter,
     });
+  } else if (uiState.tab === 'presupuesto') {
+    main.innerHTML = renderPresupuestoView({
+      activePeriod,
+      categoryBudgets,
+      periods,
+    });
   } else if (uiState.tab === 'historial') {
     main.innerHTML = renderHistorialView({
       activePeriod,
       allPeriodSummaries,
+      movements,
       expandedHistoryPeriodId: uiState.expandedHistoryPeriodId,
+      historyFilters: uiState.historyFilters,
     });
+    if (preserveSearchFocus) {
+      const searchInput = document.getElementById('history-search');
+      if (searchInput) {
+        searchInput.focus();
+        if (searchSelStart !== null && searchSelEnd !== null) {
+          searchInput.setSelectionRange(searchSelStart, searchSelEnd);
+        }
+      }
+    }
   }
 }
 
@@ -121,6 +184,94 @@ async function handleAction(target) {
       return;
     }
 
+    if (action === 'set-expense-filter') {
+      uiState.expenseCategoryFilter = target.dataset.category || 'all';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'reset-history-filters') {
+      uiState.historyFilters = {
+        month: 'all',
+        year: 'all',
+        category: 'all',
+        type: 'all',
+        query: '',
+      };
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'open-add-expense') {
+      openExpenseModal({
+        activePeriod,
+        onSubmit: async (payload) => {
+          await repo.addExpense(payload);
+          await refreshAndRender();
+          showToast('Gasto registrado correctamente.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'edit-expense') {
+      const expense = await repo.storage.getByKey('expenses', target.dataset.expenseId);
+      if (!expense) return;
+      openExpenseModal({
+        activePeriod,
+        expense,
+        onSubmit: async (payload) => {
+          await repo.updateExpense(expense.id, payload);
+          await refreshAndRender();
+          showToast('Gasto actualizado.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'delete-expense') {
+      const expense = await repo.storage.getByKey('expenses', target.dataset.expenseId);
+      if (!expense) return;
+      if (!confirm(`¿Eliminar el gasto "${expense.description}"?`)) return;
+      await repo.deleteExpense(expense.id);
+      await refreshAndRender();
+      showToast('Gasto eliminado.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'edit-budget') {
+      const category = target.dataset.category;
+      const item = uiState.state.categoryBudgets?.items?.find((i) => i.category === category);
+      const currentBudget = uiState.state.budgets?.find((b) => b.category === category) || null;
+      openBudgetModal({
+        category,
+        currentBudget,
+        spentAmount: item?.spentAmount || 0,
+        onSubmit: async ({ category: cat, budgetAmount }) => {
+          await repo.setCategoryBudget({
+            periodId: activePeriod.id,
+            category: cat,
+            budgetAmount,
+          });
+          await refreshAndRender();
+          showToast(`Presupuesto de ${cat} guardado.`, { type: 'success' });
+        },
+        onDelete: async (budgetId) => {
+          await repo.deleteCategoryBudget(budgetId);
+          await refreshAndRender();
+          showToast(`Límite de ${category} eliminado.`, { type: 'info' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'copy-prev-budgets') {
+      const count = await repo.copyPreviousMonthBudgets({ targetPeriodId: activePeriod.id });
+      await refreshAndRender();
+      showToast(`Se copiaron ${count} presupuestos del mes anterior.`, { type: 'success' });
+      return;
+    }
+
     if (action === 'open-add-income') {
       openIncomeModal({
         activePeriod,
@@ -134,7 +285,9 @@ async function handleAction(target) {
     }
 
     if (action === 'edit-income') {
-      const income = incomes.find((i) => i.id === target.dataset.incomeId);
+      const income =
+        incomes.find((i) => i.id === target.dataset.incomeId) ||
+        (await repo.storage.getByKey('incomes', target.dataset.incomeId));
       if (!income) return;
       openIncomeModal({
         activePeriod,
@@ -149,7 +302,9 @@ async function handleAction(target) {
     }
 
     if (action === 'delete-income') {
-      const income = incomes.find((i) => i.id === target.dataset.incomeId);
+      const income =
+        incomes.find((i) => i.id === target.dataset.incomeId) ||
+        (await repo.storage.getByKey('incomes', target.dataset.incomeId));
       if (!income) return;
       if (!confirm(`¿Eliminar el ingreso "${income.concept}"?`)) return;
       await repo.deleteIncome(income.id);
@@ -196,7 +351,9 @@ async function handleAction(target) {
     }
 
     if (action === 'pay-bill') {
-      const bill = bills.find((b) => b.id === target.dataset.billId);
+      const bill =
+        bills.find((b) => b.id === target.dataset.billId) ||
+        (await repo.storage.getByKey('bill_instances', target.dataset.billId));
       if (!bill) return;
       openPayBillModal({
         bill,
@@ -210,7 +367,9 @@ async function handleAction(target) {
     }
 
     if (action === 'unpay-bill') {
-      const bill = bills.find((b) => b.id === target.dataset.billId);
+      const bill =
+        bills.find((b) => b.id === target.dataset.billId) ||
+        (await repo.storage.getByKey('bill_instances', target.dataset.billId));
       if (!bill) return;
       if (!confirm(`¿Revertir el pago de "${bill.name}" y volverla a pendiente?`)) return;
       await repo.unpayBill(bill.id);
@@ -346,10 +505,27 @@ function bindEvents() {
     handleAction(dummy);
   });
 
-  document.getElementById('app-main')?.addEventListener('click', (event) => {
+  const appMain = document.getElementById('app-main');
+  appMain?.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
     handleAction(actionEl);
+  });
+
+  appMain?.addEventListener('input', (event) => {
+    const filterKey = event.target?.dataset?.historyFilter;
+    if (filterKey === 'query') {
+      uiState.historyFilters.query = event.target.value;
+      renderActiveView({ preserveSearchFocus: true });
+    }
+  });
+
+  appMain?.addEventListener('change', (event) => {
+    const filterKey = event.target?.dataset?.historyFilter;
+    if (filterKey && filterKey !== 'query') {
+      uiState.historyFilters[filterKey] = event.target.value;
+      renderActiveView();
+    }
   });
 }
 

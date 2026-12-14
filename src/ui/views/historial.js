@@ -3,23 +3,223 @@ import { formatDateCL } from '../../domain/dates.js';
 import {
   BILL_STATUS,
   BILL_STATUS_LABELS,
+  EXPENSE_CATEGORIES,
+  INCOME_CONCEPTS,
+  filterMovements,
   getEffectiveBillStatus,
 } from '../../domain/finance.js';
 import { escapeHtml } from '../utils.js';
 
+const MONTH_OPTIONS = [
+  ['01', 'Enero'],
+  ['02', 'Febrero'],
+  ['03', 'Marzo'],
+  ['04', 'Abril'],
+  ['05', 'Mayo'],
+  ['06', 'Junio'],
+  ['07', 'Julio'],
+  ['08', 'Agosto'],
+  ['09', 'Septiembre'],
+  ['10', 'Octubre'],
+  ['11', 'Noviembre'],
+  ['12', 'Diciembre'],
+];
+
 export function renderHistorialView({
   activePeriod,
   allPeriodSummaries,
+  movements = [],
   expandedHistoryPeriodId = null,
+  historyFilters = {
+    month: 'all',
+    year: 'all',
+    category: 'all',
+    type: 'all',
+    query: '',
+  },
 }) {
   const expandedId = expandedHistoryPeriodId || activePeriod?.id;
 
+  const availableYears = Array.from(
+    new Set(
+      movements
+        .map((m) => String(m.date || '').slice(0, 4))
+        .filter((y) => /^\d{4}$/.test(y))
+    )
+  ).sort((a, b) => b.localeCompare(a));
+
+  const allCategories = Array.from(
+    new Set([
+      ...EXPENSE_CATEGORIES,
+      ...INCOME_CONCEPTS,
+      ...movements.map((m) => m.category).filter(Boolean),
+    ])
+  );
+
+  const filteredMovements = filterMovements(movements, historyFilters);
+
   return `
-    <section class="card">
+    <section class="card" data-testid="movements-history-section">
       <div class="section-header">
         <div>
-          <h1 class="section-title">Historial mensual</h1>
-          <p class="section-subtitle">Cada mes conserva íntegramente sus ingresos, cuentas y saldo final.</p>
+          <h1 class="section-title">Historial de movimientos</h1>
+          <p class="section-subtitle">Todos tus ingresos, gastos y pagos ordenados por fecha</p>
+        </div>
+      </div>
+
+      <div class="field" style="margin-top: 12px;">
+        <label for="history-search">Buscar por descripción</label>
+        <input
+          id="history-search"
+          type="search"
+          placeholder="Ej: supermercado, sueldo, dividendo, bencina..."
+          value="${escapeHtml(historyFilters.query || '')}"
+          data-history-filter="query"
+        />
+      </div>
+
+      <div class="filter-grid" style="margin-top: 8px;">
+        <div class="field">
+          <label for="history-filter-type">Tipo</label>
+          <select id="history-filter-type" data-history-filter="type">
+            <option value="all" ${historyFilters.type === 'all' ? 'selected' : ''}>Todos</option>
+            <option value="income" ${historyFilters.type === 'income' ? 'selected' : ''}>Ingresos</option>
+            <option value="expense" ${historyFilters.type === 'expense' ? 'selected' : ''}>Gastos</option>
+            <option value="bill_payment" ${historyFilters.type === 'bill_payment' ? 'selected' : ''}>Pagos de cuentas</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="history-filter-month">Mes</label>
+          <select id="history-filter-month" data-history-filter="month">
+            <option value="all" ${historyFilters.month === 'all' ? 'selected' : ''}>Todos</option>
+            ${MONTH_OPTIONS.map(
+              ([num, label]) => `
+              <option value="${num}" ${historyFilters.month === num ? 'selected' : ''}>${label}</option>
+            `
+            ).join('')}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="history-filter-year">Año</label>
+          <select id="history-filter-year" data-history-filter="year">
+            <option value="all" ${historyFilters.year === 'all' ? 'selected' : ''}>Todos</option>
+            ${availableYears
+              .map(
+                (y) => `
+              <option value="${y}" ${historyFilters.year === y ? 'selected' : ''}>${y}</option>
+            `
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="history-filter-category">Categoría</label>
+          <select id="history-filter-category" data-history-filter="category">
+            <option value="all" ${historyFilters.category === 'all' ? 'selected' : ''}>Todas</option>
+            ${allCategories
+              .map(
+                (cat) => `
+              <option value="${escapeHtml(cat)}" ${historyFilters.category === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>
+            `
+              )
+              .join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="item-meta" style="margin-top: 10px; justify-content: space-between;">
+        <span data-testid="movements-count">${filteredMovements.length} ${filteredMovements.length === 1 ? 'movimiento' : 'movimientos'}</span>
+        ${
+          historyFilters.month !== 'all' ||
+          historyFilters.year !== 'all' ||
+          historyFilters.category !== 'all' ||
+          historyFilters.type !== 'all' ||
+          historyFilters.query
+            ? `<button type="button" class="btn btn-soft btn-sm" data-action="reset-history-filters">Limpiar filtros</button>`
+            : ''
+        }
+      </div>
+    </section>
+
+    ${
+      filteredMovements.length === 0
+        ? `
+      <div class="empty-card">
+        <h3>Sin movimientos para estos filtros</h3>
+        <p>Prueba cambiando el mes, año, categoría o texto de búsqueda.</p>
+      </div>
+    `
+        : `
+      <div class="item-list" data-testid="movements-list">
+        ${filteredMovements
+          .map((m) => {
+            const isIncome = m.movementType === 'income';
+            const badgeClass = isIncome ? 'badge-paid' : m.movementType === 'expense' ? 'badge-overdue' : 'badge-primary';
+            const editAction =
+              m.movementType === 'income'
+                ? 'edit-income'
+                : m.movementType === 'expense'
+                ? 'edit-expense'
+                : 'pay-bill';
+            const editAttr =
+              m.movementType === 'income'
+                ? `data-income-id="${escapeHtml(m.id)}"`
+                : m.movementType === 'expense'
+                ? `data-expense-id="${escapeHtml(m.id)}"`
+                : `data-bill-id="${escapeHtml(m.id)}"`;
+            const deleteAction =
+              m.movementType === 'income'
+                ? 'delete-income'
+                : m.movementType === 'expense'
+                ? 'delete-expense'
+                : 'unpay-bill';
+            const deleteLabel = m.movementType === 'bill_payment' ? 'Revertir pago' : 'Eliminar';
+
+            return `
+              <article class="item-card" data-movement-type="${escapeHtml(m.movementType)}" data-movement-id="${escapeHtml(m.id)}">
+                <div class="item-top">
+                  <div>
+                    <h3 class="item-title">${escapeHtml(m.title)}</h3>
+                    <div class="item-meta">
+                      <span class="badge ${badgeClass}">${escapeHtml(m.typeLabel)}</span>
+                      <span class="badge badge-neutral">${escapeHtml(m.category)}</span>
+                      ${m.paymentMethod ? `<span class="badge badge-neutral">${escapeHtml(m.paymentMethod)}</span>` : ''}
+                      <span>${formatDateCL(m.date)}</span>
+                    </div>
+                  </div>
+                  <div class="item-amount tabular" style="color: ${isIncome ? 'var(--success)' : 'var(--danger)'};">
+                    ${isIncome ? '+' : '-'}${formatCLP(m.amount)}
+                  </div>
+                </div>
+                ${
+                  m.description && m.description !== m.title
+                    ? `<p class="item-desc">${escapeHtml(m.description)}</p>`
+                    : ''
+                }
+                <div class="item-actions">
+                  <button class="btn btn-secondary btn-sm" type="button" data-action="${editAction}" ${editAttr}>
+                    Editar
+                  </button>
+                  <button class="btn btn-danger-outline btn-sm" type="button" data-action="${deleteAction}" ${editAttr}>
+                    ${deleteLabel}
+                  </button>
+                </div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `
+    }
+
+    <section class="card" style="margin-top: 8px;">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Cierres y períodos mensuales</h2>
+          <p class="section-subtitle">Cada mes conserva íntegramente sus ingresos, gastos, cuentas y saldo final.</p>
         </div>
       </div>
 
@@ -32,7 +232,7 @@ export function renderHistorialView({
 
     <div class="item-list" data-testid="history-list">
       ${allPeriodSummaries
-        .map(({ period, incomes, bills, summary }) => {
+        .map(({ period, incomes, expenses = [], bills, summary }) => {
           const isCurrent = period.id === activePeriod?.id;
           const isExpanded = period.id === expandedId;
           return `
@@ -42,7 +242,7 @@ export function renderHistorialView({
                   <h2 class="item-title">${escapeHtml(period.label)}</h2>
                   <div class="item-meta">
                     ${isCurrent ? '<span class="badge badge-primary">Mes activo</span>' : '<span class="badge badge-neutral">Histórico</span>'}
-                    <span>${summary.billCount} cuentas · ${summary.incomeCount} ingresos</span>
+                    <span>${summary.billCount} cuentas · ${summary.incomeCount} ingresos · ${summary.expenseCount} gastos</span>
                   </div>
                 </div>
                 <div class="item-amount tabular" style="color: ${summary.isDeficit ? 'var(--danger)' : 'var(--success)'};">
@@ -56,6 +256,10 @@ export function renderHistorialView({
                   <strong class="tabular">${formatCLP(summary.totalIncome)}</strong>
                 </div>
                 <div class="history-stat">
+                  <span>Gastos registrados</span>
+                  <strong class="tabular" style="color: var(--danger);">${formatCLP(summary.totalExpenses)}</strong>
+                </div>
+                <div class="history-stat">
                   <span>Cuentas presupuestadas</span>
                   <strong class="tabular">${formatCLP(summary.totalBudgetedBills)}</strong>
                 </div>
@@ -67,11 +271,14 @@ export function renderHistorialView({
                   <span>Cuentas pendientes (${summary.pendingCount})</span>
                   <strong class="tabular" style="color: var(--warning);">${formatCLP(summary.totalPending)}</strong>
                 </div>
+                <div class="history-stat">
+                  <span>Saldo final calculado</span>
+                  <strong class="tabular" style="color: ${summary.isDeficit ? 'var(--danger)' : 'var(--success)'};">${formatCLP(summary.availableMoney)}</strong>
+                </div>
               </div>
 
               <div class="item-meta">
-                <span>Saldo final calculado: <strong class="tabular">${formatCLP(summary.availableMoney)}</strong></span>
-                <span>· Comprometido: ${summary.hasConfiguredIncome ? formatPercentageCL(summary.committedPercentage) : 'Sin ingresos'}</span>
+                <span>Comprometido + gastado: ${summary.hasConfiguredIncome ? formatPercentageCL(summary.committedPercentage) : 'Sin ingresos'}</span>
               </div>
 
               <div class="item-actions">
@@ -124,6 +331,41 @@ export function renderHistorialView({
                     `
                     }
                   </div>
+
+                  ${
+                    expenses.length > 0
+                      ? `
+                    <div>
+                      <h3 style="margin: 0 0 6px; font-size: 0.9rem;">Gastos registrados</h3>
+                      <table class="detail-table">
+                        <thead>
+                          <tr>
+                            <th>Descripción</th>
+                            <th>Categoría</th>
+                            <th class="num">Monto</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${expenses
+                            .map(
+                              (exp) => `
+                            <tr>
+                              <td>
+                                <div>${escapeHtml(exp.description)}</div>
+                                <small style="color: var(--text-soft);">${formatDateCL(exp.expense_date)} · ${escapeHtml(exp.payment_method || 'Débito')}</small>
+                              </td>
+                              <td>${escapeHtml(exp.category)}</td>
+                              <td class="num tabular">${formatCLP(exp.amount, { showSuffix: false })}</td>
+                            </tr>
+                          `
+                            )
+                            .join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  `
+                      : ''
+                  }
 
                   <div>
                     <h3 style="margin: 0 0 6px; font-size: 0.9rem;">Detalle de cuentas del mes</h3>

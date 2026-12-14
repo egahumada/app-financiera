@@ -22,6 +22,28 @@ export const BILL_CATEGORIES = [
   'Otros',
 ];
 
+export const EXPENSE_CATEGORIES = [
+  'Vivienda',
+  'Alimentación',
+  'Supermercado',
+  'Feria/Verduras',
+  'Transporte',
+  'Combustible',
+  'Servicios básicos',
+  'Salud',
+  'Deudas',
+  'Entretención',
+  'Otros',
+];
+
+export const PAYMENT_METHODS = [
+  'Débito',
+  'Crédito',
+  'Efectivo',
+  'Transferencia',
+  'Otro',
+];
+
 export const BILL_STATUS = {
   PENDING: 'pending',
   PAID: 'paid',
@@ -201,10 +223,12 @@ function dedupeById(items = []) {
 export function calculatePeriodSummary({
   incomes = [],
   bills = [],
+  expenses = [],
   referenceDate = getTodayISO(),
 } = {}) {
   const uniqueIncomes = dedupeById(incomes);
   const uniqueBills = dedupeById(bills);
+  const uniqueExpenses = dedupeById(expenses);
 
   let totalIncome = 0;
   const incomeByConcept = {};
@@ -249,12 +273,36 @@ export function calculatePeriodSummary({
     }
   }
 
+  let totalExpenses = 0;
+  const categoryTotalsMap = {};
+  for (const cat of EXPENSE_CATEGORIES) {
+    categoryTotalsMap[cat] = { category: cat, count: 0, total: 0 };
+  }
+
+  for (const exp of uniqueExpenses) {
+    const amount = Math.max(0, Math.round(Number(exp.amount) || 0));
+    totalExpenses += amount;
+    const cat = EXPENSE_CATEGORIES.includes(exp.category) ? exp.category : 'Otros';
+    categoryTotalsMap[cat].count += 1;
+    categoryTotalsMap[cat].total += amount;
+  }
+
+  const expenseByCategory = Object.values(categoryTotalsMap)
+    .filter((item) => item.total > 0)
+    .sort((a, b) => b.total - a.total)
+    .map((item) => ({
+      ...item,
+      percentage:
+        totalExpenses > 0 ? Math.round((item.total / totalExpenses) * 1000) / 10 : 0,
+    }));
+
+  const totalOutflows = totalCommitments + totalExpenses;
   const hasConfiguredIncome = uniqueIncomes.length > 0 && totalIncome > 0;
-  const availableMoney = totalIncome - totalCommitments;
+  const availableMoney = totalIncome - totalOutflows;
   const isDeficit = availableMoney < 0;
   const deficitAmount = isDeficit ? Math.abs(availableMoney) : 0;
   const committedPercentage =
-    totalIncome > 0 ? Math.round((totalCommitments / totalIncome) * 1000) / 10 : null;
+    totalIncome > 0 ? Math.round((totalOutflows / totalIncome) * 1000) / 10 : null;
   const budgetVariance = totalCommitments - totalBudgetedBills;
 
   return {
@@ -274,6 +322,12 @@ export function calculatePeriodSummary({
     pendingCount: pendingBills.length,
     overdueCount: overdueBills.length,
 
+    expenseCount: uniqueExpenses.length,
+    totalExpenses,
+    expenseByCategory,
+    expenseByCategoryMap: categoryTotalsMap,
+    totalOutflows,
+
     availableMoney,
     isDeficit,
     deficitAmount,
@@ -283,6 +337,237 @@ export function calculatePeriodSummary({
       : isDeficit
       ? 'deficit'
       : 'balanced',
+  };
+}
+
+export function calculateCategoryBudgets({ budgets = [], expenses = [] } = {}) {
+  const uniqueExpenses = dedupeById(expenses);
+  const spentMap = {};
+  for (const cat of EXPENSE_CATEGORIES) {
+    spentMap[cat] = 0;
+  }
+  for (const exp of uniqueExpenses) {
+    const cat = EXPENSE_CATEGORIES.includes(exp.category) ? exp.category : 'Otros';
+    spentMap[cat] += Math.max(0, Math.round(Number(exp.amount) || 0));
+  }
+
+  const budgetByCategory = new Map();
+  for (const b of budgets) {
+    if (!b?.category) continue;
+    budgetByCategory.set(b.category, b);
+  }
+
+  let totalBudgeted = 0;
+  let totalSpentInBudgeted = 0;
+
+  const items = EXPENSE_CATEGORIES.map((category) => {
+    const budgetRecord = budgetByCategory.get(category) || null;
+    const budgetAmount = budgetRecord
+      ? Math.max(0, Math.round(Number(budgetRecord.budget_amount) || 0))
+      : null;
+    const spentAmount = spentMap[category] || 0;
+    const hasBudget = budgetRecord !== null && budgetAmount !== null;
+
+    let remainingAmount = null;
+    let usagePercentage = null;
+    let alertLevel = 'unset';
+
+    if (hasBudget) {
+      totalBudgeted += budgetAmount;
+      totalSpentInBudgeted += spentAmount;
+      remainingAmount = budgetAmount - spentAmount;
+
+      if (budgetAmount === 0) {
+        usagePercentage = spentAmount > 0 ? 100 : 0;
+        alertLevel = spentAmount > 0 ? 'exceeded' : 'unset';
+      } else {
+        usagePercentage = Math.round((spentAmount / budgetAmount) * 1000) / 10;
+        if (spentAmount > budgetAmount) {
+          alertLevel = 'exceeded';
+        } else if (spentAmount === budgetAmount) {
+          alertLevel = 'reached';
+        } else if (spentAmount >= budgetAmount * 0.8) {
+          alertLevel = 'warning';
+        } else {
+          alertLevel = 'ok';
+        }
+      }
+    }
+
+    return {
+      category,
+      budgetId: budgetRecord?.id || null,
+      hasBudget,
+      budgetAmount,
+      spentAmount,
+      remainingAmount,
+      usagePercentage,
+      alertLevel,
+    };
+  });
+
+  const alerts = items.filter(
+    (item) =>
+      item.alertLevel === 'exceeded' ||
+      item.alertLevel === 'reached' ||
+      item.alertLevel === 'warning'
+  );
+
+  return {
+    items,
+    alerts,
+    totalBudgeted,
+    totalSpentInBudgeted,
+  };
+}
+
+export function buildUnifiedMovements({
+  incomes = [],
+  expenses = [],
+  bills = [],
+  periods = [],
+} = {}) {
+  const periodMap = new Map(periods.map((p) => [p.id, p]));
+  const movements = [];
+
+  for (const inc of dedupeById(incomes)) {
+    const period = periodMap.get(inc.period_id);
+    movements.push({
+      id: inc.id,
+      movementType: 'income',
+      typeLabel: 'Ingreso',
+      date: inc.income_date,
+      title: inc.concept,
+      category: inc.concept,
+      description: inc.description || '',
+      amount: Math.max(0, Math.round(Number(inc.amount) || 0)),
+      sign: 1,
+      paymentMethod: null,
+      periodId: inc.period_id,
+      monthKey: period?.month_key || String(inc.income_date || '').slice(0, 7),
+      createdAt: inc.created_at || '',
+      raw: inc,
+    });
+  }
+
+  for (const exp of dedupeById(expenses)) {
+    const period = periodMap.get(exp.period_id);
+    movements.push({
+      id: exp.id,
+      movementType: 'expense',
+      typeLabel: 'Gasto',
+      date: exp.expense_date,
+      title: exp.description,
+      category: exp.category,
+      description: exp.description,
+      amount: Math.max(0, Math.round(Number(exp.amount) || 0)),
+      sign: -1,
+      paymentMethod: exp.payment_method || 'Débito',
+      periodId: exp.period_id,
+      monthKey: period?.month_key || String(exp.expense_date || '').slice(0, 7),
+      createdAt: exp.created_at || '',
+      raw: exp,
+    });
+  }
+
+  for (const bill of dedupeById(bills)) {
+    if (bill.status !== BILL_STATUS.PAID) continue;
+    const period = periodMap.get(bill.period_id);
+    const payDate = bill.paid_date || bill.due_date;
+    movements.push({
+      id: bill.id,
+      movementType: 'bill_payment',
+      typeLabel: 'Pago cuenta',
+      date: payDate,
+      title: bill.name,
+      category: bill.category || 'Otros',
+      description: bill.description || bill.name,
+      amount: Math.max(0, Math.round(Number(bill.paid_amount ?? bill.budgeted_amount) || 0)),
+      sign: -1,
+      paymentMethod: 'Cuenta mensual',
+      periodId: bill.period_id,
+      monthKey: period?.month_key || String(payDate || '').slice(0, 7),
+      createdAt: bill.updated_at || bill.created_at || '',
+      raw: bill,
+    });
+  }
+
+  movements.sort(
+    (a, b) =>
+      String(b.date || '').localeCompare(String(a.date || '')) ||
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+  );
+
+  return movements;
+}
+
+export function filterMovements(
+  movements = [],
+  { month = 'all', year = 'all', category = 'all', type = 'all', query = '' } = {}
+) {
+  const cleanQuery = String(query ?? '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  return movements.filter((m) => {
+    const dateStr = String(m.date || '');
+    const mYear = dateStr.slice(0, 4);
+    const mMonth = dateStr.slice(5, 7);
+
+    if (year !== 'all' && mYear !== String(year)) return false;
+    if (month !== 'all' && mMonth !== String(month)) return false;
+    if (type !== 'all' && m.movementType !== type) return false;
+    if (category !== 'all' && m.category !== category) return false;
+
+    if (cleanQuery) {
+      const searchable = `${m.title} ${m.description} ${m.category} ${m.paymentMethod || ''}`
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      if (!searchable.includes(cleanQuery)) return false;
+    }
+
+    return true;
+  });
+}
+
+export function buildPeriodComparison(allPeriodSummaries = [], activePeriodId = null) {
+  if (!allPeriodSummaries.length) return null;
+  const asc = [...allPeriodSummaries].sort((a, b) =>
+    a.period.month_key.localeCompare(b.period.month_key)
+  );
+  const idx = activePeriodId
+    ? asc.findIndex((item) => item.period.id === activePeriodId)
+    : asc.length - 1;
+  const currentIndex = idx >= 0 ? idx : asc.length - 1;
+  const current = asc[currentIndex];
+  const previous = currentIndex > 0 ? asc[currentIndex - 1] : null;
+
+  function calcDelta(currVal, prevVal) {
+    const delta = currVal - prevVal;
+    const pct =
+      prevVal > 0 ? Math.round((delta / prevVal) * 1000) / 10 : null;
+    return { current: currVal, previous: prevVal, delta, percentage: pct };
+  }
+
+  return {
+    current,
+    previous,
+    incomeComparison: previous
+      ? calcDelta(current.summary.totalIncome, previous.summary.totalIncome)
+      : null,
+    expensesComparison: previous
+      ? calcDelta(current.summary.totalExpenses, previous.summary.totalExpenses)
+      : null,
+    outflowsComparison: previous
+      ? calcDelta(current.summary.totalOutflows, previous.summary.totalOutflows)
+      : null,
+    availableComparison: previous
+      ? calcDelta(current.summary.availableMoney, previous.summary.availableMoney)
+      : null,
+    recentPeriods: [...asc].reverse().slice(0, 6),
   };
 }
 

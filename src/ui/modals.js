@@ -9,7 +9,9 @@ import {
 import {
   BILL_CATEGORIES,
   BILL_TYPES,
+  EXPENSE_CATEGORIES,
   INCOME_CONCEPTS,
+  PAYMENT_METHODS,
 } from '../domain/finance.js';
 import { escapeHtml } from './utils.js';
 
@@ -56,7 +58,7 @@ export function openIncomeModal({ activePeriod, income = null, onSubmit }) {
     bodyHtml: `
       <form id="income-form" class="form-stack">
         <div class="field">
-          <label for="income-concept">Concepto</label>
+          <label for="income-concept">Categoría / Concepto</label>
           <select id="income-concept" name="concept" required>
             ${INCOME_CONCEPTS.map(
               (concept) => `
@@ -461,6 +463,200 @@ export function openMonthModal({
   });
 }
 
+export function openExpenseModal({ activePeriod, expense = null, onSubmit }) {
+  const isEdit = Boolean(expense);
+  const defaultDate = expense?.expense_date || getDefaultDateForMonth(activePeriod.month_key);
+
+  const root = openModalShell({
+    title: isEdit ? 'Editar gasto' : 'Registrar gasto',
+    bodyHtml: `
+      <form id="expense-form" class="form-stack">
+        <div class="field">
+          <label for="expense-description">Descripción</label>
+          <input
+            id="expense-description"
+            name="description"
+            type="text"
+            placeholder="Ej: Compra semanal, bencina, farmacia..."
+            value="${escapeHtml(expense?.description || '')}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="expense-category">Categoría</label>
+          <select id="expense-category" name="category" required>
+            ${EXPENSE_CATEGORIES.map(
+              (cat) => `
+              <option value="${escapeHtml(cat)}" ${
+                (expense?.category || EXPENSE_CATEGORIES[2]) === cat ? 'selected' : ''
+              }>${escapeHtml(cat)}</option>
+            `
+            ).join('')}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="expense-amount">Monto (CLP)</label>
+          <input
+            id="expense-amount"
+            name="amount"
+            type="text"
+            inputmode="numeric"
+            placeholder="Ej: 45.990"
+            value="${expense ? escapeHtml(formatCLPNumber(expense.amount)) : ''}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="expense-date">Fecha</label>
+          <input
+            id="expense-date"
+            name="expense_date"
+            type="date"
+            value="${escapeHtml(defaultDate)}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="expense-payment-method">Medio de pago (opcional)</label>
+          <select id="expense-payment-method" name="payment_method">
+            ${PAYMENT_METHODS.map(
+              (method) => `
+              <option value="${escapeHtml(method)}" ${
+                (expense?.payment_method || PAYMENT_METHODS[0]) === method ? 'selected' : ''
+              }>${escapeHtml(method)}</option>
+            `
+            ).join('')}
+          </select>
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn btn-primary btn-block" type="submit" data-testid="submit-expense">
+          ${isEdit ? 'Guardar gasto' : 'Registrar gasto'}
+        </button>
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#expense-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-expense"]');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const parsedAmount = parseCLP(data.get('amount'), { allowZero: false });
+    if (!parsedAmount) {
+      errBox.textContent = 'Ingresa un monto válido mayor a $0 CLP.';
+      errBox.hidden = false;
+      return;
+    }
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await onSubmit({
+        expenseDate: data.get('expense_date'),
+        description: data.get('description'),
+        category: data.get('category'),
+        amount: parsedAmount,
+        paymentMethod: data.get('payment_method'),
+      });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo guardar el gasto.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+}
+
+export function openBudgetModal({
+  category,
+  currentBudget = null,
+  spentAmount = 0,
+  onSubmit,
+  onDelete = null,
+}) {
+  const hasBudget = currentBudget !== null && currentBudget !== undefined;
+
+  const root = openModalShell({
+    title: `Presupuesto: ${category}`,
+    bodyHtml: `
+      <form id="budget-form" class="form-stack">
+        <div class="card" style="padding: 12px; background: var(--surface-muted);">
+          <div class="item-top">
+            <div>
+              <strong>${escapeHtml(category)}</strong>
+              <div class="item-meta">Gastado este mes</div>
+            </div>
+            <div class="tabular"><strong>${formatCLP(spentAmount)}</strong></div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="budget-amount">Tope mensual (CLP)</label>
+          <input
+            id="budget-amount"
+            name="budget_amount"
+            type="text"
+            inputmode="numeric"
+            placeholder="Ej: 200.000"
+            value="${hasBudget ? escapeHtml(formatCLPNumber(currentBudget.budget_amount)) : ''}"
+            required
+          />
+          <p class="field-hint">Recibirás alertas al llegar al 80%, al 100% o al superar este monto.</p>
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn btn-primary btn-block" type="submit" data-testid="submit-budget">
+          Guardar presupuesto
+        </button>
+
+        ${
+          hasBudget && onDelete
+            ? `<button class="btn btn-danger-outline btn-sm btn-block" type="button" id="btn-delete-budget">Quitar límite de esta categoría</button>`
+            : ''
+        }
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#budget-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-budget"]');
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const parsed = parseCLP(data.get('budget_amount'), { allowZero: true });
+    if (parsed === null) {
+      errBox.textContent = 'Ingresa un presupuesto válido (0 o mayor).';
+      errBox.hidden = false;
+      return;
+    }
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await onSubmit({ category, budgetAmount: parsed });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo guardar el presupuesto.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+
+  root.querySelector('#btn-delete-budget')?.addEventListener('click', async () => {
+    if (onDelete) {
+      await onDelete(currentBudget.id);
+      closeModal();
+    }
+  });
+}
+
 export function openAccountModal({
   config,
   cloudStatus,
@@ -475,26 +671,36 @@ export function openAccountModal({
     title: 'Cuenta Supabase y Respaldo',
     bodyHtml: `
       <div class="form-stack">
-        <div class="alert-banner ${cloudStatus.authenticated ? 'is-info' : 'is-warning'}">
+        <div class="alert-banner ${
+          cloudStatus.state === 'synced'
+            ? 'is-info'
+            : cloudStatus.state === 'error'
+            ? 'is-danger'
+            : 'is-warning'
+        }">
           <p class="alert-title">
             ${
-              cloudStatus.authenticated
-                ? `Sesión activa: ${escapeHtml(cloudStatus.userEmail || 'Usuario')}`
+              cloudStatus.state === 'synced'
+                ? `Sincronizado con Supabase: ${escapeHtml(cloudStatus.userEmail || 'Usuario')}`
+                : cloudStatus.state === 'error'
+                ? `Sesión activa (${escapeHtml(cloudStatus.userEmail || 'Usuario')}) · Error de sincronización`
                 : config.isConfigured
-                ? 'Supabase configurado (sin sesión iniciada)'
-                : 'Modo local activo (IndexedDB)'
+                ? 'Supabase configurado (sin sesión iniciada — solo local)'
+                : 'Sin conexión Supabase configurada (solo almacenamiento local)'
             }
           </p>
           <p class="alert-text">
             ${
-              cloudStatus.authenticated
-                ? 'Tus datos se guardan localmente y se sincronizan con tu cuenta en Supabase.'
-                : 'Tus datos persisten en este dispositivo. Conecta tu proyecto Supabase para respaldar y sincronizar en la nube.'
+              cloudStatus.state === 'synced'
+                ? 'Tus datos se guardan en este dispositivo y están sincronizados con tu cuenta en Supabase (RLS por usuario).'
+                : cloudStatus.state === 'error'
+                ? 'Los cambios se guardaron localmente, pero aún no se sincronizaron con Supabase.'
+                : 'Mientras no inicies sesión en Supabase, tus datos permanecen únicamente en este dispositivo.'
             }
           </p>
           ${
             cloudStatus.lastSyncError
-              ? `<p class="field-hint" style="color: var(--danger);">Último aviso: ${escapeHtml(cloudStatus.lastSyncError)}</p>`
+              ? `<p class="field-hint" style="color: var(--danger);">Detalle: ${escapeHtml(cloudStatus.lastSyncError)}</p>`
               : ''
           }
         </div>

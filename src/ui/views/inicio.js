@@ -8,7 +8,27 @@ import {
 } from '../../domain/finance.js';
 import { escapeHtml } from '../utils.js';
 
-export function renderInicioView({ activePeriod, bills, summary }) {
+function formatDeltaText(comparison, { invertPolarity = false } = {}) {
+  if (!comparison) return '';
+  const { delta, percentage } = comparison;
+  if (delta === 0) return '<span class="field-hint">Sin variación vs mes anterior</span>';
+  const sign = delta > 0 ? '+' : '';
+  const pctStr = percentage !== null ? ` (${sign}${formatPercentageCL(percentage)})` : '';
+  let cls = delta > 0 ? 'delta-positive' : 'delta-negative';
+  if (invertPolarity) {
+    cls = delta > 0 ? 'delta-up' : 'delta-down';
+  }
+  return `<span class="${cls} tabular">${sign}${formatCLP(delta)}${pctStr} vs mes anterior</span>`;
+}
+
+export function renderInicioView({
+  activePeriod,
+  bills,
+  summary,
+  categoryBudgets,
+  periodComparison,
+  cloudStatus,
+}) {
   const heroClass = !summary.hasConfiguredIncome
     ? 'is-pending'
     : summary.isDeficit
@@ -26,6 +46,38 @@ export function renderInicioView({ activePeriod, bills, summary }) {
     return a.due_date.localeCompare(b.due_date);
   });
 
+  const alerts = categoryBudgets?.alerts || [];
+  const expenseCategories = summary.expenseByCategory || [];
+  const prevComp = periodComparison;
+
+  let cloudBannerHtml = '';
+  if (cloudStatus?.state === 'not_configured') {
+    cloudBannerHtml = `
+      <div class="alert-banner is-info" role="status" data-testid="cloud-status-banner">
+        <p class="alert-title">Almacenamiento local (Supabase no configurado)</p>
+        <p class="alert-text">
+          La conexión real con Supabase todavía no está configurada. Configúrala desde el botón de cuenta para sincronizar en la nube.
+        </p>
+      </div>
+    `;
+  } else if (cloudStatus?.state === 'unauthenticated') {
+    cloudBannerHtml = `
+      <div class="alert-banner is-info" role="status" data-testid="cloud-status-banner">
+        <p class="alert-title">Modo local · Sincronización en pausa</p>
+        <p class="alert-text">
+          Supabase está configurado, pero aún no inicias sesión. Inicia sesión desde el botón superior para sincronizar tus datos entre dispositivos.
+        </p>
+      </div>
+    `;
+  } else if (cloudStatus?.state === 'error') {
+    cloudBannerHtml = `
+      <div class="alert-banner is-warning" role="status" data-testid="cloud-status-banner">
+        <p class="alert-title">Sincronización Supabase pendiente</p>
+        <p class="alert-text">${escapeHtml(cloudStatus.lastSyncError || 'No se pudo sincronizar con Supabase.')}</p>
+      </div>
+    `;
+  }
+
   return `
     <section class="card hero-card ${heroClass}" data-testid="hero-summary">
       <div class="hero-eyebrow">Dinero disponible · ${escapeHtml(activePeriod?.label || '')}</div>
@@ -37,14 +89,16 @@ export function renderInicioView({ activePeriod, bills, summary }) {
           !summary.hasConfiguredIncome
             ? 'Presupuesto pendiente de configurar: registra tus ingresos reales de este mes.'
             : summary.isDeficit
-            ? `Déficit de ${formatCLP(summary.deficitAmount)}: tus compromisos superan tus ingresos.`
+            ? `Déficit de ${formatCLP(summary.deficitAmount)}: tus compromisos y gastos superan tus ingresos.`
+            : summary.totalExpenses > 0
+            ? `Ingresos (${formatCLP(summary.totalIncome)}) menos cuentas (${formatCLP(summary.totalCommitments)}) y gastos (${formatCLP(summary.totalExpenses)}).`
             : `Ingresos (${formatCLP(summary.totalIncome)}) menos compromisos del período (${formatCLP(summary.totalCommitments)}).`
         }
       </p>
 
       <div class="hero-progress-wrap">
         <div class="hero-progress-head">
-          <span>Sueldo comprometido</span>
+          <span>Ingreso comprometido + gastado</span>
           <strong class="tabular" data-testid="committed-percentage">${
             summary.hasConfiguredIncome ? formatPercentageCL(summary.committedPercentage) : 'Sin ingresos'
           }</strong>
@@ -54,6 +108,8 @@ export function renderInicioView({ activePeriod, bills, summary }) {
         </div>
       </div>
     </section>
+
+    ${cloudBannerHtml}
 
     ${
       !summary.hasConfiguredIncome
@@ -80,7 +136,7 @@ export function renderInicioView({ activePeriod, bills, summary }) {
       <div class="alert-banner is-danger" role="alert" data-testid="deficit-banner">
         <p class="alert-title">Déficit detectado en el período</p>
         <p class="alert-text">
-          Tus cuentas pagadas y pendientes suman ${formatCLP(summary.totalCommitments)}, superando tus ingresos por
+          Tus cuentas y gastos suman ${formatCLP(summary.totalOutflows)}, superando tus ingresos por
           <strong>${formatCLP(summary.deficitAmount)}</strong>.
         </p>
       </div>
@@ -88,9 +144,37 @@ export function renderInicioView({ activePeriod, bills, summary }) {
         : ''
     }
 
-    <div class="action-row">
+    ${
+      alerts.length > 0
+        ? `
+      <div class="alert-banner ${alerts.some((a) => a.alertLevel === 'exceeded') ? 'is-danger' : 'is-warning'}" role="alert" data-testid="inicio-budget-alerts">
+        <p class="alert-title">Alertas de presupuesto (${alerts.length})</p>
+        <p class="alert-text">
+          ${alerts
+            .slice(0, 3)
+            .map((a) =>
+              a.alertLevel === 'exceeded'
+                ? `${escapeHtml(a.category)} superado (${formatPercentageCL(a.usagePercentage)})`
+                : `${escapeHtml(a.category)} al ${formatPercentageCL(a.usagePercentage)}`
+            )
+            .join(' · ')}
+        </p>
+        <div>
+          <button class="btn btn-secondary btn-sm" type="button" data-action="go-tab" data-tab="presupuesto">
+            Revisar presupuestos
+          </button>
+        </div>
+      </div>
+    `
+        : ''
+    }
+
+    <div class="action-row-3">
       <button class="btn btn-primary" type="button" data-action="open-add-income" data-testid="btn-add-income">
         + Agregar ingreso
+      </button>
+      <button class="btn btn-primary" type="button" data-action="open-add-expense" data-testid="btn-add-expense">
+        + Registrar gasto
       </button>
       <button class="btn btn-secondary" type="button" data-action="open-add-bill" data-testid="btn-add-bill">
         + Crear cuenta
@@ -102,6 +186,12 @@ export function renderInicioView({ activePeriod, bills, summary }) {
         <span class="kpi-label">Total ingresos del mes</span>
         <strong class="kpi-value tabular is-success" data-testid="kpi-total-income">${formatCLP(summary.totalIncome)}</strong>
         <span class="kpi-sub">${summary.incomeCount} ${summary.incomeCount === 1 ? 'registro' : 'registros'}</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">Gastos registrados</span>
+        <strong class="kpi-value tabular is-danger" data-testid="kpi-total-expenses">${formatCLP(summary.totalExpenses)}</strong>
+        <span class="kpi-sub">${summary.expenseCount} ${summary.expenseCount === 1 ? 'movimiento' : 'movimientos'}</span>
       </div>
 
       <div class="kpi-card">
@@ -125,15 +215,134 @@ export function renderInicioView({ activePeriod, bills, summary }) {
       <div class="kpi-card">
         <span class="kpi-label">Total efectivamente pagado</span>
         <strong class="kpi-value tabular" data-testid="kpi-total-paid">${formatCLP(summary.totalPaid)}</strong>
-        <span class="kpi-sub">Movimientos confirmados</span>
+        <span class="kpi-sub">Cuentas confirmadas</span>
+      </div>
+
+      <div class="kpi-card">
+        <span class="kpi-label">Total egresos período</span>
+        <strong class="kpi-value tabular" data-testid="kpi-total-outflows">${formatCLP(summary.totalOutflows)}</strong>
+        <span class="kpi-sub">Cuentas + gastos</span>
       </div>
 
       <div class="kpi-card">
         <span class="kpi-label">Dinero disponible</span>
         <strong class="kpi-value tabular ${summary.isDeficit ? 'is-danger' : 'is-success'}" data-testid="kpi-available">${formatCLP(summary.availableMoney)}</strong>
-        <span class="kpi-sub">${summary.isDeficit ? 'Saldo en déficit' : 'Saldo proyectado del mes'}</span>
+        <span class="kpi-sub">${summary.isDeficit ? 'Saldo en déficit' : 'Saldo disponible del mes'}</span>
       </div>
     </section>
+
+    <section class="card" data-testid="expense-distribution">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Distribución de gastos por categoría</h2>
+          <p class="section-subtitle">Movimientos registrados en ${escapeHtml(activePeriod?.label || 'este período')}</p>
+        </div>
+        <button class="btn btn-soft btn-sm" type="button" data-action="go-tab" data-tab="gastos">
+          Ir a Gastos
+        </button>
+      </div>
+
+      ${
+        expenseCategories.length === 0
+          ? '<p class="field-hint" style="margin-top: 10px;">Aún no registras gastos en este período.</p>'
+          : `
+        <div class="category-bars">
+          ${expenseCategories
+            .map(
+              (item) => `
+            <div class="category-bar-row">
+              <div class="category-bar-head">
+                <span><strong>${escapeHtml(item.category)}</strong> (${item.count})</span>
+                <span class="tabular">${formatCLP(item.total)} · ${formatPercentageCL(item.percentage)}</span>
+              </div>
+              <div class="category-bar-track" aria-hidden="true">
+                <div class="category-bar-fill" style="width: ${Math.max(2, Math.min(100, item.percentage))}%"></div>
+              </div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `
+      }
+    </section>
+
+    ${
+      prevComp && prevComp.recentPeriods.length > 0
+        ? `
+      <section class="card" data-testid="period-comparison">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Comparación con meses anteriores</h2>
+            <p class="section-subtitle">
+              ${
+                prevComp.previous
+                  ? `Comparando ${escapeHtml(prevComp.current.period.label)} vs ${escapeHtml(prevComp.previous.period.label)}`
+                  : 'Crea o registra otro mes para comparar evolución mensual'
+              }
+            </p>
+          </div>
+        </div>
+
+        ${
+          prevComp.previous
+            ? `
+          <div class="comparison-grid">
+            <div class="history-stat">
+              <span>Ingresos</span>
+              <strong class="tabular">${formatCLP(prevComp.current.summary.totalIncome)}</strong>
+              <div>${formatDeltaText(prevComp.incomeComparison)}</div>
+            </div>
+            <div class="history-stat">
+              <span>Gastos diarios</span>
+              <strong class="tabular">${formatCLP(prevComp.current.summary.totalExpenses)}</strong>
+              <div>${formatDeltaText(prevComp.expensesComparison, { invertPolarity: true })}</div>
+            </div>
+            <div class="history-stat">
+              <span>Egresos + cuentas</span>
+              <strong class="tabular">${formatCLP(prevComp.current.summary.totalOutflows)}</strong>
+              <div>${formatDeltaText(prevComp.outflowsComparison, { invertPolarity: true })}</div>
+            </div>
+            <div class="history-stat">
+              <span>Saldo disponible</span>
+              <strong class="tabular">${formatCLP(prevComp.current.summary.availableMoney)}</strong>
+              <div>${formatDeltaText(prevComp.availableComparison)}</div>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <div style="margin-top: 10px; overflow-x: auto;">
+          <table class="detail-table">
+            <thead>
+              <tr>
+                <th>Mes</th>
+                <th class="num">Ingresos</th>
+                <th class="num">Gastos</th>
+                <th class="num">Disponible</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${prevComp.recentPeriods
+                .map(
+                  (item) => `
+                <tr>
+                  <td>${escapeHtml(item.period.label)}</td>
+                  <td class="num tabular">${formatCLP(item.summary.totalIncome, { showSuffix: false })}</td>
+                  <td class="num tabular">${formatCLP(item.summary.totalExpenses + item.summary.totalCommitments, { showSuffix: false })}</td>
+                  <td class="num tabular" style="color: ${item.summary.isDeficit ? 'var(--danger)' : 'var(--success)'};">${formatCLP(item.summary.availableMoney, { showSuffix: false })}</td>
+                </tr>
+              `
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `
+        : ''
+    }
 
     <div class="section-header">
       <div>
