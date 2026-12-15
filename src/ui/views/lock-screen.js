@@ -22,7 +22,7 @@ export function renderLockScreen({
   const isSleeping = lockReason === 'inactivity' || lockReason === 'manual';
   const charState = isSleeping ? 'sleeping' : 'greeting';
 
-  const ownerName = userEmail ? userEmail.split('@')[0] : 'Propietario';
+  const ownerName = 'Enzo';
   const subtitle = isExpired
     ? 'Tu sesión superó el límite máximo de 8 horas. Inicia sesión con Supabase para continuar.'
     : isSleeping
