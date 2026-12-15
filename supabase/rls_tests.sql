@@ -21,7 +21,13 @@ where schemaname = 'public'
     'incomes',
     'bill_templates',
     'bill_instances',
-    'bill_payments'
+    'bill_payments',
+    'expenses',
+    'category_budgets',
+    'debts',
+    'debt_payments',
+    'savings_goals',
+    'savings_movements'
   )
 order by tablename;
 

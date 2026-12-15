@@ -86,6 +86,9 @@ export function renderHistorialView({
             <option value="income" ${historyFilters.type === 'income' ? 'selected' : ''}>Ingresos</option>
             <option value="expense" ${historyFilters.type === 'expense' ? 'selected' : ''}>Gastos</option>
             <option value="bill_payment" ${historyFilters.type === 'bill_payment' ? 'selected' : ''}>Pagos de cuentas</option>
+            <option value="debt_payment" ${historyFilters.type === 'debt_payment' ? 'selected' : ''}>Pagos de deudas</option>
+            <option value="savings_deposit" ${historyFilters.type === 'savings_deposit' ? 'selected' : ''}>Aportes ahorro</option>
+            <option value="savings_withdrawal" ${historyFilters.type === 'savings_withdrawal' ? 'selected' : ''}>Retiros ahorro</option>
           </select>
         </div>
 
@@ -156,26 +159,41 @@ export function renderHistorialView({
       <div class="item-list" data-testid="movements-list">
         ${filteredMovements
           .map((m) => {
-            const isIncome = m.movementType === 'income';
-            const badgeClass = isIncome ? 'badge-paid' : m.movementType === 'expense' ? 'badge-overdue' : 'badge-primary';
+            const isPositive = m.sign > 0;
+            const badgeClass =
+              m.movementType === 'income' || m.movementType === 'savings_withdrawal'
+                ? 'badge-paid'
+                : m.movementType === 'expense'
+                ? 'badge-overdue'
+                : 'badge-primary';
             const editAction =
               m.movementType === 'income'
                 ? 'edit-income'
                 : m.movementType === 'expense'
                 ? 'edit-expense'
-                : 'pay-bill';
-            const editAttr =
+                : m.movementType === 'bill_payment'
+                ? 'pay-bill'
+                : null;
+            const attrName =
               m.movementType === 'income'
                 ? `data-income-id="${escapeHtml(m.id)}"`
                 : m.movementType === 'expense'
                 ? `data-expense-id="${escapeHtml(m.id)}"`
-                : `data-bill-id="${escapeHtml(m.id)}"`;
+                : m.movementType === 'bill_payment'
+                ? `data-bill-id="${escapeHtml(m.id)}"`
+                : m.movementType === 'debt_payment'
+                ? `data-payment-id="${escapeHtml(m.id)}"`
+                : `data-movement-id="${escapeHtml(m.id)}"`;
             const deleteAction =
               m.movementType === 'income'
                 ? 'delete-income'
                 : m.movementType === 'expense'
                 ? 'delete-expense'
-                : 'unpay-bill';
+                : m.movementType === 'bill_payment'
+                ? 'unpay-bill'
+                : m.movementType === 'debt_payment'
+                ? 'delete-debt-payment'
+                : 'delete-savings-movement';
             const deleteLabel = m.movementType === 'bill_payment' ? 'Revertir pago' : 'Eliminar';
 
             return `
@@ -190,8 +208,8 @@ export function renderHistorialView({
                       <span>${formatDateCL(m.date)}</span>
                     </div>
                   </div>
-                  <div class="item-amount tabular" style="color: ${isIncome ? 'var(--success)' : 'var(--danger)'};">
-                    ${isIncome ? '+' : '-'}${formatCLP(m.amount)}
+                  <div class="item-amount tabular" style="color: ${isPositive ? 'var(--success)' : 'var(--danger)'};">
+                    ${isPositive ? '+' : '-'}${formatCLP(m.amount)}
                   </div>
                 </div>
                 ${
@@ -200,10 +218,12 @@ export function renderHistorialView({
                     : ''
                 }
                 <div class="item-actions">
-                  <button class="btn btn-secondary btn-sm" type="button" data-action="${editAction}" ${editAttr}>
-                    Editar
-                  </button>
-                  <button class="btn btn-danger-outline btn-sm" type="button" data-action="${deleteAction}" ${editAttr}>
+                  ${
+                    editAction
+                      ? `<button class="btn btn-secondary btn-sm" type="button" data-action="${editAction}" ${attrName}>Editar</button>`
+                      : `<button class="btn btn-secondary btn-sm" type="button" data-action="go-plan-tab" data-plan-tab="${m.movementType === 'debt_payment' ? 'deudas' : 'ahorro'}">Ir al módulo</button>`
+                  }
+                  <button class="btn btn-danger-outline btn-sm" type="button" data-action="${deleteAction}" ${attrName}>
                     ${deleteLabel}
                   </button>
                 </div>

@@ -4,15 +4,23 @@ import {
   BILL_CATEGORIES,
   BILL_STATUS,
   BILL_TYPES,
+  DEBT_STATUS,
+  DEBT_TYPES,
   EXPENSE_CATEGORIES,
   INCOME_CONCEPTS,
   PAYMENT_METHODS,
   SAMPLE_BILL_DEFINITIONS,
+  SAVINGS_GOAL_STATUS,
+  SAVINGS_MOVEMENT_TYPES,
   buildBillInstanceFromTemplate,
   buildPeriodComparison,
   buildUnifiedMovements,
   calculateCategoryBudgets,
+  calculateDebtSummary,
   calculatePeriodSummary,
+  calculateSavingsSummary,
+  recomputeDebtMetrics,
+  recomputeSavingsGoalMetrics,
 } from '../domain/finance.js';
 import {
   buildDueDateForMonth,
@@ -118,6 +126,10 @@ export class FinanceRepository {
       templatesRaw,
       billsRaw,
       paymentsRaw,
+      debtsRaw,
+      debtPaymentsRaw,
+      savingsGoalsRaw,
+      savingsMovementsRaw,
       activeMeta,
     ] = await Promise.all([
       this.storage.getAll('financial_periods'),
@@ -127,6 +139,10 @@ export class FinanceRepository {
       this.storage.getAll('bill_templates'),
       this.storage.getAll('bill_instances'),
       this.storage.getAll('bill_payments'),
+      this.storage.getAll('debts'),
+      this.storage.getAll('debt_payments'),
+      this.storage.getAll('savings_goals'),
+      this.storage.getAll('savings_movements'),
       this.storage.getByKey('meta', 'active_period_id'),
     ]);
 
@@ -202,10 +218,26 @@ export class FinanceRepository {
       };
     });
 
+    const debtSummary = calculateDebtSummary({
+      debts: debtsRaw,
+      debtPayments: debtPaymentsRaw,
+      referenceDate,
+    });
+
+    const savingsSummary = calculateSavingsSummary({
+      goals: savingsGoalsRaw,
+      movements: savingsMovementsRaw,
+      referenceDate,
+    });
+
     const movements = buildUnifiedMovements({
       incomes: incomesRaw,
       expenses: expensesRaw,
       bills: billsRaw,
+      debtPayments: debtPaymentsRaw,
+      debts: debtsRaw,
+      savingsMovements: savingsMovementsRaw,
+      savingsGoals: savingsGoalsRaw,
       periods,
     });
 
@@ -234,6 +266,16 @@ export class FinanceRepository {
       bills: periodBills,
       templates,
       payments: periodPayments,
+      allIncomes: incomesRaw,
+      allExpenses: expensesRaw,
+      allBudgets: budgetsRaw,
+      allBills: billsRaw,
+      debts: debtSummary.items,
+      debtPayments: debtPaymentsRaw,
+      debtSummary,
+      savingsGoals: savingsSummary.items,
+      savingsMovements: savingsMovementsRaw,
+      savingsSummary,
       movements,
       periodComparison,
       summary,
@@ -1063,6 +1105,691 @@ export class FinanceRepository {
   }
 
   // --------------------------------------------------------------------------
+  // CONTROL DE DEUDAS (ETAPA 3)
+  // --------------------------------------------------------------------------
+
+  async _findPeriodByMonthKey(monthKey) {
+    if (!monthKey) return null;
+    const all = await this.storage.getAll('financial_periods');
+    return all.find((p) => p.month_key === monthKey) || null;
+  }
+
+  async addDebt({
+    debtType = 'Crédito de consumo',
+    institution,
+    description,
+    originalAmount,
+    remainingBalance = null,
+    monthlyInstallment = 0,
+    totalInstallments = 0,
+    paidInstallments = 0,
+    interestRate = null,
+    dueDate = getTodayISO(),
+    dueDay = null,
+    includedInBills = false,
+    notes = '',
+  }) {
+    const cleanType = DEBT_TYPES.includes(debtType) ? debtType : 'Otro';
+    const cleanInstitution = String(institution ?? '').trim();
+    if (!cleanInstitution) throw new Error('Ingresa el nombre de la institución.');
+
+    const cleanDesc = String(description ?? '').trim();
+    if (!cleanDesc) throw new Error('Ingresa una descripción para la deuda.');
+
+    const cleanOriginal = Math.round(Number(originalAmount));
+    if (!Number.isFinite(cleanOriginal) || cleanOriginal <= 0) {
+      throw new Error('El monto original debe ser mayor a $0 CLP.');
+    }
+
+    const cleanRemaining =
+      remainingBalance !== null && remainingBalance !== undefined && remainingBalance !== ''
+        ? Math.round(Number(remainingBalance))
+        : cleanOriginal;
+    if (!Number.isFinite(cleanRemaining) || cleanRemaining < 0) {
+      throw new Error('El saldo pendiente no puede ser negativo.');
+    }
+
+    const cleanInstallment = Math.round(Number(monthlyInstallment ?? 0));
+    if (!Number.isFinite(cleanInstallment) || cleanInstallment < 0) {
+      throw new Error('La cuota mensual no puede ser negativa.');
+    }
+
+    const cleanTotalInst = Math.max(0, Math.round(Number(totalInstallments ?? 0) || 0));
+    const cleanPaidInst = Math.max(0, Math.round(Number(paidInstallments ?? 0) || 0));
+    if (cleanTotalInst > 0 && cleanPaidInst > cleanTotalInst) {
+      throw new Error('Las cuotas pagadas no pueden superar el total de cuotas.');
+    }
+
+    let cleanRate = null;
+    if (interestRate !== null && interestRate !== undefined && String(interestRate).trim() !== '') {
+      const parsedRate = Number(String(interestRate).replace(',', '.'));
+      if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+        throw new Error('La tasa de interés debe ser un porcentaje válido (0 o mayor).');
+      }
+      cleanRate = Math.round(parsedRate * 100) / 100;
+    }
+
+    const cleanDueDate = String(dueDate || getTodayISO()).trim();
+    if (!isValidISODate(cleanDueDate)) {
+      throw new Error('La fecha de vencimiento no es válida.');
+    }
+    const parsedDueDay = dueDay
+      ? Math.max(1, Math.min(31, Math.round(Number(dueDay))))
+      : Number.parseInt(cleanDueDate.slice(8, 10), 10) || 5;
+
+    const status = cleanRemaining === 0 ? DEBT_STATUS.CLOSED : DEBT_STATUS.ACTIVE;
+    const record = {
+      id: this.idGenerator(),
+      debt_type: cleanType,
+      institution: cleanInstitution,
+      description: cleanDesc,
+      original_amount: cleanOriginal,
+      initial_balance: cleanRemaining,
+      remaining_balance: cleanRemaining,
+      monthly_installment: cleanInstallment,
+      total_installments: cleanTotalInst,
+      initial_paid_installments: cleanPaidInst,
+      paid_installments: cleanPaidInst,
+      interest_rate: cleanRate,
+      due_date: cleanDueDate,
+      due_day: parsedDueDay,
+      included_in_bills: Boolean(includedInBills),
+      status,
+      notes: String(notes ?? '').trim(),
+      closed_at: status === DEBT_STATUS.CLOSED ? nowISO() : null,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('debts', record);
+    await this._cloudUpsert('debts', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  async updateDebt(debtId, patch = {}) {
+    const existing = await this.storage.getByKey('debts', debtId);
+    if (!existing) throw new Error('No se encontró la deuda.');
+
+    const payments = await this.storage.getByIndex('debt_payments', 'debt_id', debtId);
+    const currentMetrics = recomputeDebtMetrics(existing, payments);
+
+    const debtType =
+      patch.debt_type !== undefined || patch.debtType !== undefined
+        ? DEBT_TYPES.includes(patch.debt_type ?? patch.debtType)
+          ? patch.debt_type ?? patch.debtType
+          : 'Otro'
+        : existing.debt_type;
+
+    const institution =
+      patch.institution !== undefined ? String(patch.institution).trim() : existing.institution;
+    if (!institution) throw new Error('La institución es obligatoria.');
+
+    const description =
+      patch.description !== undefined ? String(patch.description).trim() : existing.description;
+    if (!description) throw new Error('La descripción de la deuda es obligatoria.');
+
+    const rawOrig =
+      patch.original_amount ?? patch.originalAmount ?? existing.original_amount;
+    const originalAmount = Math.round(Number(rawOrig));
+    if (!Number.isFinite(originalAmount) || originalAmount <= 0) {
+      throw new Error('El monto original debe ser mayor a $0 CLP.');
+    }
+
+    const rawInstallment =
+      patch.monthly_installment ?? patch.monthlyInstallment ?? existing.monthly_installment;
+    const monthlyInstallment = Math.round(Number(rawInstallment ?? 0));
+    if (!Number.isFinite(monthlyInstallment) || monthlyInstallment < 0) {
+      throw new Error('La cuota mensual no puede ser negativa.');
+    }
+
+    const totalInstallments = Math.max(
+      0,
+      Math.round(
+        Number(
+          patch.total_installments ?? patch.totalInstallments ?? existing.total_installments
+        ) || 0
+      )
+    );
+
+    const rawInterest =
+      patch.interest_rate !== undefined
+        ? patch.interest_rate
+        : patch.interestRate !== undefined
+        ? patch.interestRate
+        : existing.interest_rate;
+    let interestRate = null;
+    if (rawInterest !== null && rawInterest !== undefined && String(rawInterest).trim() !== '') {
+      const parsedRate = Number(String(rawInterest).replace(',', '.'));
+      if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+        throw new Error('La tasa de interés no es válida.');
+      }
+      interestRate = Math.round(parsedRate * 100) / 100;
+    }
+
+    const dueDate =
+      patch.due_date !== undefined
+        ? String(patch.due_date).trim()
+        : patch.dueDate !== undefined
+        ? String(patch.dueDate).trim()
+        : existing.due_date;
+    if (!isValidISODate(dueDate)) {
+      throw new Error('La fecha de vencimiento no es válida.');
+    }
+    const dueDay =
+      patch.due_day !== undefined || patch.dueDay !== undefined
+        ? Math.max(1, Math.min(31, Math.round(Number(patch.due_day ?? patch.dueDay))))
+        : Number.parseInt(dueDate.slice(8, 10), 10) || existing.due_day || 5;
+
+    // Preservar invariante: initial_balance = remaining_balance deseado + suma de pagos registrados
+    let initialBalance = existing.initial_balance ?? existing.remaining_balance;
+    const rawRemPatch =
+      patch.remaining_balance !== undefined
+        ? patch.remaining_balance
+        : patch.remainingBalance !== undefined
+        ? patch.remainingBalance
+        : undefined;
+    if (rawRemPatch !== undefined) {
+      const targetRemaining = Math.round(Number(rawRemPatch));
+      if (!Number.isFinite(targetRemaining) || targetRemaining < 0) {
+        throw new Error('El saldo pendiente no puede ser negativo.');
+      }
+      initialBalance = targetRemaining + currentMetrics.paidFromPayments;
+    }
+
+    let initialPaidInst = existing.initial_paid_installments ?? 0;
+    const rawPaidInstPatch =
+      patch.paid_installments !== undefined
+        ? patch.paid_installments
+        : patch.paidInstallments !== undefined
+        ? patch.paidInstallments
+        : undefined;
+    if (rawPaidInstPatch !== undefined) {
+      const targetPaidInst = Math.max(0, Math.round(Number(rawPaidInstPatch) || 0));
+      if (totalInstallments > 0 && targetPaidInst > totalInstallments) {
+        throw new Error('Las cuotas pagadas no pueden superar el total de cuotas.');
+      }
+      const coveredFromPayments = payments.reduce(
+        (s, p) => s + Math.max(0, Math.round(Number(p.installments_covered ?? 1) || 0)),
+        0
+      );
+      initialPaidInst = Math.max(0, targetPaidInst - coveredFromPayments);
+    }
+
+    const tempDebt = {
+      ...existing,
+      debt_type: debtType,
+      institution,
+      description,
+      original_amount: originalAmount,
+      initial_balance: initialBalance,
+      monthly_installment: monthlyInstallment,
+      total_installments: totalInstallments,
+      initial_paid_installments: initialPaidInst,
+      interest_rate: interestRate,
+      due_date: dueDate,
+      due_day: dueDay,
+      included_in_bills:
+        patch.included_in_bills !== undefined
+          ? Boolean(patch.included_in_bills)
+          : patch.includedInBills !== undefined
+          ? Boolean(patch.includedInBills)
+          : Boolean(existing.included_in_bills),
+      notes: patch.notes !== undefined ? String(patch.notes).trim() : existing.notes,
+      status: patch.status !== undefined ? patch.status : existing.status,
+    };
+
+    const recomputed = recomputeDebtMetrics(tempDebt, payments);
+    const updated = {
+      ...tempDebt,
+      remaining_balance: recomputed.remaining_balance,
+      paid_installments: recomputed.paid_installments,
+      status: recomputed.effectiveStatus,
+      closed_at:
+        recomputed.effectiveStatus === DEBT_STATUS.CLOSED
+          ? existing.closed_at || nowISO()
+          : null,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('debts', updated);
+    await this._cloudUpsert('debts', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async payDebt(
+    debtId,
+    {
+      amount,
+      paymentDate = getTodayISO(),
+      installmentNumber = null,
+      isExtraPayment = false,
+      note = '',
+    } = {}
+  ) {
+    const existing = await this.storage.getByKey('debts', debtId);
+    if (!existing) throw new Error('No se encontró la deuda.');
+
+    const payments = await this.storage.getByIndex('debt_payments', 'debt_id', debtId);
+    const metrics = recomputeDebtMetrics(existing, payments);
+
+    if (metrics.effectiveStatus === DEBT_STATUS.CLOSED || metrics.remaining_balance <= 0) {
+      throw new Error('Esta deuda ya está completamente pagada o cerrada.');
+    }
+
+    const cleanAmount = Math.round(Number(amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('El monto del pago debe ser mayor a $0 CLP.');
+    }
+    if (cleanAmount > metrics.remaining_balance) {
+      throw new Error(
+        `El pago ($${cleanAmount.toLocaleString('es-CL')}) no puede superar el saldo pendiente ($${metrics.remaining_balance.toLocaleString('es-CL')}).`
+      );
+    }
+
+    const cleanDate = String(paymentDate || getTodayISO()).trim();
+    if (!isValidISODate(cleanDate)) {
+      throw new Error('La fecha de pago no es válida.');
+    }
+
+    const extraBool = Boolean(isExtraPayment);
+    let cleanInstallmentNumber = null;
+    let installmentsCovered = 0;
+
+    if (!extraBool) {
+      installmentsCovered = 1;
+      if (
+        installmentNumber !== null &&
+        installmentNumber !== undefined &&
+        installmentNumber !== ''
+      ) {
+        cleanInstallmentNumber = Math.round(Number(installmentNumber));
+        if (!Number.isInteger(cleanInstallmentNumber) || cleanInstallmentNumber <= 0) {
+          throw new Error('El número de cuota debe ser un entero positivo.');
+        }
+      } else {
+        cleanInstallmentNumber = metrics.nextInstallmentNumber;
+      }
+
+      if (
+        cleanInstallmentNumber !== null &&
+        payments.some((p) => Number(p.installment_number) === cleanInstallmentNumber)
+      ) {
+        throw new Error(
+          `La cuota #${cleanInstallmentNumber} de esta deuda ya fue registrada. Usa "Abono extraordinario" si deseas realizar un pago adicional.`
+        );
+      }
+
+      const payMonthKey = cleanDate.slice(0, 7);
+      const alreadyPaidMonth = payments.some(
+        (p) =>
+          !p.is_extra_payment &&
+          String(p.payment_date || '').slice(0, 7) === payMonthKey &&
+          cleanInstallmentNumber === null
+      );
+      if (alreadyPaidMonth) {
+        throw new Error(
+          `Ya registraste una cuota regular en ${payMonthKey}. Selecciona "Abono extraordinario" para evitar descontar dos veces.`
+        );
+      }
+    }
+
+    const matchedPeriod = await this._findPeriodByMonthKey(cleanDate.slice(0, 7));
+
+    const paymentRecord = {
+      id: this.idGenerator(),
+      debt_id: debtId,
+      period_id: matchedPeriod?.id || null,
+      amount: cleanAmount,
+      payment_date: cleanDate,
+      installment_number: cleanInstallmentNumber,
+      installments_covered: installmentsCovered,
+      is_extra_payment: extraBool,
+      note: String(note ?? '').trim(),
+      created_at: nowISO(),
+    };
+
+    const nextPayments = [paymentRecord, ...payments];
+    const nextMetrics = recomputeDebtMetrics(existing, nextPayments);
+
+    const updatedDebt = {
+      ...existing,
+      remaining_balance: nextMetrics.remaining_balance,
+      paid_installments: nextMetrics.paid_installments,
+      status: nextMetrics.effectiveStatus,
+      closed_at:
+        nextMetrics.effectiveStatus === DEBT_STATUS.CLOSED
+          ? existing.closed_at || nowISO()
+          : null,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('debt_payments', paymentRecord);
+    await this.storage.put('debts', updatedDebt);
+
+    await this._cloudUpsert('debts', [this._withUser(updatedDebt)], 'id');
+    await this._cloudUpsert('debt_payments', [this._withUser(paymentRecord)], 'id');
+
+    return { debt: updatedDebt, payment: paymentRecord };
+  }
+
+  async closeDebt(debtId) {
+    const existing = await this.storage.getByKey('debts', debtId);
+    if (!existing) throw new Error('No se encontró la deuda.');
+    const updated = {
+      ...existing,
+      status: DEBT_STATUS.CLOSED,
+      closed_at: existing.closed_at || nowISO(),
+      updated_at: nowISO(),
+    };
+    await this.storage.put('debts', updated);
+    await this._cloudUpsert('debts', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async reopenDebt(debtId) {
+    const existing = await this.storage.getByKey('debts', debtId);
+    if (!existing) throw new Error('No se encontró la deuda.');
+    if ((existing.remaining_balance ?? 0) <= 0) {
+      throw new Error('No puedes reabrir una deuda con saldo $0 CLP.');
+    }
+    const updated = {
+      ...existing,
+      status: DEBT_STATUS.ACTIVE,
+      closed_at: null,
+      updated_at: nowISO(),
+    };
+    await this.storage.put('debts', updated);
+    await this._cloudUpsert('debts', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async deleteDebtPayment(paymentId) {
+    const payment = await this.storage.getByKey('debt_payments', paymentId);
+    if (!payment) return false;
+
+    await this.storage.delete('debt_payments', paymentId);
+    await this._cloudDelete('debt_payments', `id=eq.${encodeURIComponent(paymentId)}`);
+
+    const debt = await this.storage.getByKey('debts', payment.debt_id);
+    if (debt) {
+      const remainingPayments = await this.storage.getByIndex(
+        'debt_payments',
+        'debt_id',
+        debt.id
+      );
+      const metrics = recomputeDebtMetrics(
+        { ...debt, status: DEBT_STATUS.ACTIVE },
+        remainingPayments
+      );
+      const updatedDebt = {
+        ...debt,
+        remaining_balance: metrics.remaining_balance,
+        paid_installments: metrics.paid_installments,
+        status: metrics.effectiveStatus,
+        closed_at: metrics.effectiveStatus === DEBT_STATUS.CLOSED ? debt.closed_at || nowISO() : null,
+        updated_at: nowISO(),
+      };
+      await this.storage.put('debts', updatedDebt);
+      await this._cloudUpsert('debts', [this._withUser(updatedDebt)], 'id');
+    }
+
+    return true;
+  }
+
+  async deleteDebt(debtId) {
+    const existing = await this.storage.getByKey('debts', debtId);
+    if (!existing) return false;
+
+    const payments = await this.storage.getByIndex('debt_payments', 'debt_id', debtId);
+    for (const pay of payments) {
+      await this.storage.delete('debt_payments', pay.id);
+      await this._cloudDelete('debt_payments', `id=eq.${encodeURIComponent(pay.id)}`);
+    }
+
+    await this.storage.delete('debts', debtId);
+    await this._cloudDelete('debts', `id=eq.${encodeURIComponent(debtId)}`);
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // METAS DE AHORRO (ETAPA 3)
+  // --------------------------------------------------------------------------
+
+  async addSavingsGoal({
+    name,
+    targetAmount,
+    targetDate,
+    initialAmount = 0,
+    description = '',
+  }) {
+    const cleanName = String(name ?? '').trim();
+    if (!cleanName) throw new Error('Ingresa el nombre de la meta de ahorro.');
+
+    const cleanTarget = Math.round(Number(targetAmount));
+    if (!Number.isFinite(cleanTarget) || cleanTarget <= 0) {
+      throw new Error('El monto objetivo debe ser mayor a $0 CLP.');
+    }
+
+    const cleanDate = String(targetDate || '').trim();
+    if (!isValidISODate(cleanDate)) {
+      throw new Error('Ingresa una fecha deseada válida.');
+    }
+
+    const cleanInitial = Math.round(Number(initialAmount ?? 0) || 0);
+    if (!Number.isFinite(cleanInitial) || cleanInitial < 0) {
+      throw new Error('El ahorro inicial no puede ser negativo.');
+    }
+
+    const status =
+      cleanInitial >= cleanTarget ? SAVINGS_GOAL_STATUS.COMPLETED : SAVINGS_GOAL_STATUS.ACTIVE;
+    const goal = {
+      id: this.idGenerator(),
+      name: cleanName,
+      target_amount: cleanTarget,
+      current_amount: cleanInitial,
+      target_date: cleanDate,
+      description: String(description ?? '').trim(),
+      status,
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('savings_goals', goal);
+    await this._cloudUpsert('savings_goals', [this._withUser(goal)], 'id');
+
+    if (cleanInitial > 0) {
+      const today = getTodayISO();
+      const matchedPeriod = await this._findPeriodByMonthKey(today.slice(0, 7));
+      const initialMovement = {
+        id: this.idGenerator(),
+        goal_id: goal.id,
+        period_id: matchedPeriod?.id || null,
+        movement_type: SAVINGS_MOVEMENT_TYPES.DEPOSIT,
+        amount: cleanInitial,
+        movement_date: today,
+        note: 'Saldo inicial de la meta',
+        created_at: nowISO(),
+      };
+      await this.storage.put('savings_movements', initialMovement);
+      await this._cloudUpsert('savings_movements', [this._withUser(initialMovement)], 'id');
+    }
+
+    return goal;
+  }
+
+  async updateSavingsGoal(goalId, patch = {}) {
+    const existing = await this.storage.getByKey('savings_goals', goalId);
+    if (!existing) throw new Error('No se encontró la meta de ahorro.');
+
+    const name = patch.name !== undefined ? String(patch.name).trim() : existing.name;
+    if (!name) throw new Error('El nombre de la meta es obligatorio.');
+
+    const rawTarget = patch.target_amount ?? patch.targetAmount ?? existing.target_amount;
+    const targetAmount = Math.round(Number(rawTarget));
+    if (!Number.isFinite(targetAmount) || targetAmount <= 0) {
+      throw new Error('El monto objetivo debe ser mayor a $0 CLP.');
+    }
+
+    const targetDate =
+      patch.target_date !== undefined
+        ? String(patch.target_date).trim()
+        : patch.targetDate !== undefined
+        ? String(patch.targetDate).trim()
+        : existing.target_date;
+    if (!isValidISODate(targetDate)) {
+      throw new Error('La fecha objetivo no es válida.');
+    }
+
+    const movements = await this.storage.getByIndex('savings_movements', 'goal_id', goalId);
+    const candidate = {
+      ...existing,
+      name,
+      target_amount: targetAmount,
+      target_date: targetDate,
+      description:
+        patch.description !== undefined ? String(patch.description).trim() : existing.description,
+    };
+    const metrics = recomputeSavingsGoalMetrics(candidate, movements);
+    const updated = {
+      ...candidate,
+      current_amount: metrics.currentAmount,
+      status: metrics.effectiveStatus,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('savings_goals', updated);
+    await this._cloudUpsert('savings_goals', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async addSavingsMovement(
+    goalId,
+    { movementType = SAVINGS_MOVEMENT_TYPES.DEPOSIT, amount, movementDate = getTodayISO(), note = '' } = {}
+  ) {
+    const goal = await this.storage.getByKey('savings_goals', goalId);
+    if (!goal) throw new Error('No se encontró la meta de ahorro.');
+
+    const cleanType =
+      movementType === SAVINGS_MOVEMENT_TYPES.WITHDRAWAL
+        ? SAVINGS_MOVEMENT_TYPES.WITHDRAWAL
+        : SAVINGS_MOVEMENT_TYPES.DEPOSIT;
+
+    const cleanAmount = Math.round(Number(amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('El monto debe ser mayor a $0 CLP.');
+    }
+
+    const cleanDate = String(movementDate || getTodayISO()).trim();
+    if (!isValidISODate(cleanDate)) {
+      throw new Error('La fecha del movimiento no es válida.');
+    }
+
+    const existingMovements = await this.storage.getByIndex(
+      'savings_movements',
+      'goal_id',
+      goalId
+    );
+    const currentMetrics = recomputeSavingsGoalMetrics(goal, existingMovements);
+
+    if (
+      cleanType === SAVINGS_MOVEMENT_TYPES.WITHDRAWAL &&
+      cleanAmount > currentMetrics.currentAmount
+    ) {
+      throw new Error(
+        `No puedes retirar $${cleanAmount.toLocaleString('es-CL')} porque tu saldo ahorrado es de $${currentMetrics.currentAmount.toLocaleString('es-CL')}.`
+      );
+    }
+
+    const matchedPeriod = await this._findPeriodByMonthKey(cleanDate.slice(0, 7));
+    const movement = {
+      id: this.idGenerator(),
+      goal_id: goalId,
+      period_id: matchedPeriod?.id || null,
+      movement_type: cleanType,
+      amount: cleanAmount,
+      movement_date: cleanDate,
+      note: String(note ?? '').trim(),
+      created_at: nowISO(),
+    };
+
+    const nextMovements = [movement, ...existingMovements];
+    const nextMetrics = recomputeSavingsGoalMetrics(goal, nextMovements);
+    const updatedGoal = {
+      ...goal,
+      current_amount: nextMetrics.currentAmount,
+      status: nextMetrics.effectiveStatus,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('savings_movements', movement);
+    await this.storage.put('savings_goals', updatedGoal);
+
+    await this._cloudUpsert('savings_goals', [this._withUser(updatedGoal)], 'id');
+    await this._cloudUpsert('savings_movements', [this._withUser(movement)], 'id');
+
+    return { goal: updatedGoal, movement };
+  }
+
+  async deleteSavingsMovement(movementId) {
+    const movement = await this.storage.getByKey('savings_movements', movementId);
+    if (!movement) return false;
+
+    const goal = await this.storage.getByKey('savings_goals', movement.goal_id);
+    const allMovements = await this.storage.getByIndex(
+      'savings_movements',
+      'goal_id',
+      movement.goal_id
+    );
+    const remainingMovements = allMovements.filter((m) => m.id !== movementId);
+
+    // Verificar que al eliminar un aporte no quede saldo negativo frente a retiros previos
+    let checkDeposits = 0;
+    let checkWithdrawals = 0;
+    for (const m of remainingMovements) {
+      if (m.movement_type === SAVINGS_MOVEMENT_TYPES.WITHDRAWAL) checkWithdrawals += m.amount;
+      else checkDeposits += m.amount;
+    }
+    if (checkWithdrawals > checkDeposits) {
+      throw new Error('No puedes eliminar este aporte porque ya realizaste retiros con ese saldo.');
+    }
+
+    await this.storage.delete('savings_movements', movementId);
+    await this._cloudDelete('savings_movements', `id=eq.${encodeURIComponent(movementId)}`);
+
+    if (goal) {
+      const nextMetrics = recomputeSavingsGoalMetrics(
+        { ...goal, current_amount: 0, status: SAVINGS_GOAL_STATUS.ACTIVE },
+        remainingMovements
+      );
+      const updatedGoal = {
+        ...goal,
+        current_amount: nextMetrics.currentAmount,
+        status: nextMetrics.effectiveStatus,
+        updated_at: nowISO(),
+      };
+      await this.storage.put('savings_goals', updatedGoal);
+      await this._cloudUpsert('savings_goals', [this._withUser(updatedGoal)], 'id');
+    }
+
+    return true;
+  }
+
+  async deleteSavingsGoal(goalId) {
+    const existing = await this.storage.getByKey('savings_goals', goalId);
+    if (!existing) return false;
+
+    const movements = await this.storage.getByIndex('savings_movements', 'goal_id', goalId);
+    for (const m of movements) {
+      await this.storage.delete('savings_movements', m.id);
+      await this._cloudDelete('savings_movements', `id=eq.${encodeURIComponent(m.id)}`);
+    }
+
+    await this.storage.delete('savings_goals', goalId);
+    await this._cloudDelete('savings_goals', `id=eq.${encodeURIComponent(goalId)}`);
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
   // SINCRONIZACIÓN Y RESPALDO SUPABASE
   // --------------------------------------------------------------------------
 
@@ -1132,6 +1859,27 @@ export class FinanceRepository {
       }
     }
 
+    let stage3SchemaMissing = false;
+    let cloudDebts = [];
+    let cloudDebtPayments = [];
+    let cloudSavingsGoals = [];
+    let cloudSavingsMovements = [];
+    try {
+      [cloudDebts, cloudDebtPayments, cloudSavingsGoals, cloudSavingsMovements] =
+        await Promise.all([
+          this.supabase.select('debts', `${filter}`),
+          this.supabase.select('debt_payments', `${filter}`),
+          this.supabase.select('savings_goals', `${filter}`),
+          this.supabase.select('savings_movements', `${filter}`),
+        ]);
+    } catch (err) {
+      if (err.status === 404 || /PGRST205|does not exist|not found/i.test(err.message)) {
+        stage3SchemaMissing = true;
+      } else {
+        throw err;
+      }
+    }
+
     const localPeriods = await this.storage.getAll('financial_periods');
     const localTemplates = await this.storage.getAll('bill_templates');
     const localIncomes = await this.storage.getAll('incomes');
@@ -1139,6 +1887,10 @@ export class FinanceRepository {
     const localBudgets = await this.storage.getAll('category_budgets');
     const localBills = await this.storage.getAll('bill_instances');
     const localPayments = await this.storage.getAll('bill_payments');
+    const localDebts = await this.storage.getAll('debts');
+    const localDebtPayments = await this.storage.getAll('debt_payments');
+    const localSavingsGoals = await this.storage.getAll('savings_goals');
+    const localSavingsMovements = await this.storage.getAll('savings_movements');
 
     // Si la nube está vacía y hay datos locales, respaldar los datos locales hacia Supabase
     if (cloudPeriods.length === 0 && localPeriods.length > 0) {
@@ -1191,6 +1943,37 @@ export class FinanceRepository {
           );
         }
       }
+      if (!stage3SchemaMissing) {
+        if (localDebts.length) {
+          await this.supabase.upsert(
+            'debts',
+            localDebts.map((d) => this._withUser(d)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localDebtPayments.length) {
+          await this.supabase.upsert(
+            'debt_payments',
+            localDebtPayments.map((dp) => this._withUser(dp)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localSavingsGoals.length) {
+          await this.supabase.upsert(
+            'savings_goals',
+            localSavingsGoals.map((g) => this._withUser(g)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localSavingsMovements.length) {
+          await this.supabase.upsert(
+            'savings_movements',
+            localSavingsMovements.map((sm) => this._withUser(sm)),
+            { onConflict: 'id' }
+          );
+        }
+        await this.storage.put('meta', { key: 'stage3_cloud_seeded', value: true });
+      }
     } else if (cloudPeriods.length > 0) {
       // Sincronizar desde la nube hacia el caché local
       await this.storage.clearStore('bill_payments');
@@ -1212,21 +1995,96 @@ export class FinanceRepository {
         await this.storage.putMany('category_budgets', cloudBudgets);
       }
 
+      if (!stage3SchemaMissing) {
+        const stage3SeededMeta = await this.storage.getByKey('meta', 'stage3_cloud_seeded');
+        const cloudStage3Empty =
+          cloudDebts.length === 0 &&
+          cloudDebtPayments.length === 0 &&
+          cloudSavingsGoals.length === 0 &&
+          cloudSavingsMovements.length === 0;
+        const localHasStage3 =
+          localDebts.length > 0 ||
+          localDebtPayments.length > 0 ||
+          localSavingsGoals.length > 0 ||
+          localSavingsMovements.length > 0;
+
+        if (cloudStage3Empty && localHasStage3 && !stage3SeededMeta?.value) {
+          if (localDebts.length) {
+            await this.supabase.upsert(
+              'debts',
+              localDebts.map((d) => this._withUser(d)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localDebtPayments.length) {
+            await this.supabase.upsert(
+              'debt_payments',
+              localDebtPayments.map((dp) => this._withUser(dp)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localSavingsGoals.length) {
+            await this.supabase.upsert(
+              'savings_goals',
+              localSavingsGoals.map((g) => this._withUser(g)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localSavingsMovements.length) {
+            await this.supabase.upsert(
+              'savings_movements',
+              localSavingsMovements.map((sm) => this._withUser(sm)),
+              { onConflict: 'id' }
+            );
+          }
+        } else {
+          await this.storage.clearStore('debt_payments');
+          await this.storage.clearStore('debts');
+          await this.storage.clearStore('savings_movements');
+          await this.storage.clearStore('savings_goals');
+
+          await this.storage.putMany('debts', cloudDebts);
+          await this.storage.putMany('debt_payments', cloudDebtPayments);
+          await this.storage.putMany('savings_goals', cloudSavingsGoals);
+          await this.storage.putMany('savings_movements', cloudSavingsMovements);
+        }
+        await this.storage.put('meta', { key: 'stage3_cloud_seeded', value: true });
+      }
+
       const activeMeta = await this.storage.getByKey('meta', 'active_period_id');
       if (!cloudPeriods.some((p) => p.id === activeMeta?.value)) {
         await this.storage.put('meta', { key: 'active_period_id', value: cloudPeriods[0].id });
       }
     }
 
+    const missingErrors = [];
+    if (stage2SchemaMissing) {
+      missingErrors.push('Falta ejecutar supabase/stage2_expenses_budgets.sql');
+    }
+    if (stage3SchemaMissing) {
+      missingErrors.push('Falta ejecutar supabase/stage3_planning_modules.sql');
+    }
+
     this._lastSyncAt = nowISO();
-    this._lastSyncError = stage2SchemaMissing
-      ? 'Falta ejecutar supabase/stage2_expenses_budgets.sql en Supabase para sincronizar gastos y presupuestos.'
-      : null;
+    this._lastSyncError =
+      missingErrors.length > 0 ? `${missingErrors.join(' y ')} en Supabase.` : null;
     return this.getState();
   }
 
   async exportBackupJSON() {
-    const [periods, templates, incomes, expenses, budgets, bills, payments] = await Promise.all([
+    const [
+      periods,
+      templates,
+      incomes,
+      expenses,
+      budgets,
+      bills,
+      payments,
+      debts,
+      debtPayments,
+      savingsGoals,
+      savingsMovements,
+    ] = await Promise.all([
       this.storage.getAll('financial_periods'),
       this.storage.getAll('bill_templates'),
       this.storage.getAll('incomes'),
@@ -1234,11 +2092,15 @@ export class FinanceRepository {
       this.storage.getAll('category_budgets'),
       this.storage.getAll('bill_instances'),
       this.storage.getAll('bill_payments'),
+      this.storage.getAll('debts'),
+      this.storage.getAll('debt_payments'),
+      this.storage.getAll('savings_goals'),
+      this.storage.getAll('savings_movements'),
     ]);
     return JSON.stringify(
       {
         app: 'mi-control-financiero',
-        stage: 2,
+        stage: 3,
         exported_at: nowISO(),
         financial_periods: periods,
         bill_templates: templates,
@@ -1247,6 +2109,10 @@ export class FinanceRepository {
         category_budgets: budgets,
         bill_instances: bills,
         bill_payments: payments,
+        debts,
+        debt_payments: debtPayments,
+        savings_goals: savingsGoals,
+        savings_movements: savingsMovements,
       },
       null,
       2

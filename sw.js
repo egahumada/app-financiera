@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mcf-etapa2-v1';
+const CACHE_NAME = 'mcf-etapa3-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const ASSETS = [
   './src/config.js',
   './src/domain/currency.js',
   './src/domain/dates.js',
+  './src/domain/export.js',
   './src/domain/finance.js',
   './src/data/indexeddb-adapter.js',
   './src/data/supabase-client.js',
@@ -22,6 +23,12 @@ const ASSETS = [
   './src/ui/views/cuentas.js',
   './src/ui/views/presupuesto.js',
   './src/ui/views/historial.js',
+  './src/ui/views/plan-nav.js',
+  './src/ui/views/deudas.js',
+  './src/ui/views/ahorro.js',
+  './src/ui/views/calendario.js',
+  './src/ui/views/proyeccion.js',
+  './src/ui/views/informes.js',
 ];
 
 self.addEventListener('install', (event) => {

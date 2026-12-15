@@ -27,6 +27,8 @@ export function renderInicioView({
   summary,
   categoryBudgets,
   periodComparison,
+  debtSummary,
+  savingsSummary,
   cloudStatus,
 }) {
   const heroClass = !summary.hasConfiguredIncome
@@ -412,5 +414,40 @@ export function renderInicioView({
       </div>
     `
     }
+
+    <section class="card" data-testid="inicio-planning-card">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Planificación financiera</h2>
+          <p class="section-subtitle">Deudas, metas de ahorro, calendario, proyección e informes</p>
+        </div>
+        <button class="btn btn-soft btn-sm" type="button" data-action="go-plan-tab" data-plan-tab="deudas">
+          Abrir
+        </button>
+      </div>
+
+      <div class="history-summary-grid" style="margin-top: 10px;">
+        <div class="history-stat">
+          <span>Deuda pendiente (${debtSummary?.activeCount || 0})</span>
+          <strong class="tabular" style="color: ${(debtSummary?.totalRemainingBalance || 0) > 0 ? 'var(--danger)' : 'var(--text)'};">
+            ${formatCLP(debtSummary?.totalRemainingBalance || 0)}
+          </strong>
+        </div>
+        <div class="history-stat">
+          <span>Ahorro acumulado (${savingsSummary?.goalCount || 0})</span>
+          <strong class="tabular" style="color: var(--success);">
+            ${formatCLP(savingsSummary?.totalSavedAmount || 0)}
+          </strong>
+        </div>
+      </div>
+
+      <div class="filter-pills" style="margin-top: 10px;">
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="deudas">Deudas</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="ahorro">Ahorro</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="calendario">Calendario</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="proyeccion">Proyección</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="informes">Informes</button>
+      </div>
+    </section>
   `;
 }

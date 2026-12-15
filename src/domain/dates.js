@@ -56,6 +56,48 @@ export function getNextMonthKey(monthKey) {
   return `${year}-${pad2(month + 1)}`;
 }
 
+export function getPreviousMonthKey(monthKey) {
+  const { year, month } = parseMonthKey(monthKey);
+  if (month === 1) {
+    return `${year - 1}-12`;
+  }
+  return `${year}-${pad2(month - 1)}`;
+}
+
+export function addMonthsToMonthKey(monthKey, offset = 0) {
+  const { year, month } = parseMonthKey(monthKey);
+  const totalMonths = year * 12 + (month - 1) + Number(offset || 0);
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${targetYear}-${pad2(targetMonth)}`;
+}
+
+export function getMonthRange(startMonthKey, count = 6) {
+  const result = [];
+  for (let i = 0; i < count; i += 1) {
+    result.push(addMonthsToMonthKey(startMonthKey, i));
+  }
+  return result;
+}
+
+export function getDaysInMonth(monthKey) {
+  const { year, month } = parseMonthKey(monthKey);
+  return new Date(year, month, 0).getDate();
+}
+
+export function getMonthWeekdayOffset(monthKey) {
+  const { year, month } = parseMonthKey(monthKey);
+  const jsDay = new Date(year, month - 1, 1).getDay(); // 0=Sun..6=Sat
+  return (jsDay + 6) % 7; // 0=Mon..6=Sun
+}
+
+export function monthsBetween(fromDateISO, toDateISO) {
+  if (!isValidISODate(fromDateISO) || !isValidISODate(toDateISO)) return 0;
+  const [y1, m1] = fromDateISO.split('-').map(Number);
+  const [y2, m2] = toDateISO.split('-').map(Number);
+  return (y2 - y1) * 12 + (m2 - m1);
+}
+
 export function isValidISODate(isoDate) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(isoDate ?? '').trim());
   if (!match) return false;

@@ -9,9 +9,11 @@ import {
 import {
   BILL_CATEGORIES,
   BILL_TYPES,
+  DEBT_TYPES,
   EXPENSE_CATEGORIES,
   INCOME_CONCEPTS,
   PAYMENT_METHODS,
+  SAVINGS_MOVEMENT_TYPES,
 } from '../domain/finance.js';
 import { escapeHtml } from './utils.js';
 
@@ -811,5 +813,554 @@ export function openAccountModal({
 
   root.querySelector('#btn-export-json')?.addEventListener('click', async () => {
     await onExportBackup();
+  });
+}
+
+
+export function openDebtModal({ debt = null, onSubmit }) {
+  const isEdit = Boolean(debt);
+  const defaultDueDate = debt?.due_date || getTodayISO();
+
+  const root = openModalShell({
+    title: isEdit ? 'Editar deuda' : 'Registrar deuda o crédito',
+    bodyHtml: `
+      <form id="debt-form" class="form-stack">
+        <div class="field">
+          <label for="debt-type">Tipo de obligación</label>
+          <select id="debt-type" name="debt_type" required>
+            ${DEBT_TYPES.map(
+              (t) => `
+              <option value="${escapeHtml(t)}" ${(debt?.debt_type || DEBT_TYPES[0]) === t ? 'selected' : ''}>${escapeHtml(t)}</option>
+            `
+            ).join('')}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="debt-institution">Institución</label>
+          <input
+            id="debt-institution"
+            name="institution"
+            type="text"
+            placeholder="Ej: Banco de Chile, Santander, CMR..."
+            value="${escapeHtml(debt?.institution || '')}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="debt-description">Descripción</label>
+          <input
+            id="debt-description"
+            name="description"
+            type="text"
+            placeholder="Ej: Crédito automotriz, Tarjeta Visa..."
+            value="${escapeHtml(debt?.description || '')}"
+            required
+          />
+        </div>
+
+        <div class="filter-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="field">
+            <label for="debt-original">Monto original (CLP)</label>
+            <input
+              id="debt-original"
+              name="original_amount"
+              type="text"
+              inputmode="numeric"
+              placeholder="Ej: 3.000.000"
+              value="${debt ? escapeHtml(formatCLPNumber(debt.original_amount)) : ''}"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="debt-remaining">Saldo pendiente (CLP)</label>
+            <input
+              id="debt-remaining"
+              name="remaining_balance"
+              type="text"
+              inputmode="numeric"
+              placeholder="Igual al original si es nueva"
+              value="${debt ? escapeHtml(formatCLPNumber(debt.remaining_balance)) : ''}"
+            />
+          </div>
+        </div>
+
+        <div class="filter-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="field">
+            <label for="debt-installment">Cuota mensual (CLP)</label>
+            <input
+              id="debt-installment"
+              name="monthly_installment"
+              type="text"
+              inputmode="numeric"
+              placeholder="Ej: 150.000"
+              value="${debt ? escapeHtml(formatCLPNumber(debt.monthly_installment)) : ''}"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="debt-interest">Tasa interés % (opcional)</label>
+            <input
+              id="debt-interest"
+              name="interest_rate"
+              type="text"
+              inputmode="decimal"
+              placeholder="Ej: 1.45"
+              value="${debt?.interest_rate !== null && debt?.interest_rate !== undefined ? escapeHtml(String(debt.interest_rate)) : ''}"
+            />
+          </div>
+        </div>
+
+        <div class="filter-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="field">
+            <label for="debt-total-installments">Total cuotas (0 si abierta)</label>
+            <input
+              id="debt-total-installments"
+              name="total_installments"
+              type="number"
+              min="0"
+              value="${debt ? escapeHtml(String(debt.total_installments ?? 0)) : '12'}"
+            />
+          </div>
+          <div class="field">
+            <label for="debt-paid-installments">Cuotas ya pagadas</label>
+            <input
+              id="debt-paid-installments"
+              name="paid_installments"
+              type="number"
+              min="0"
+              value="${debt ? escapeHtml(String(debt.paid_installments ?? 0)) : '0'}"
+            />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="debt-due-date">Fecha de vencimiento (marca el día mensual)</label>
+          <input
+            id="debt-due-date"
+            name="due_date"
+            type="date"
+            value="${escapeHtml(defaultDueDate)}"
+            required
+          />
+        </div>
+
+        <label class="checkbox-row">
+          <input id="debt-included-bills" name="included_in_bills" type="checkbox" ${debt?.included_in_bills ? 'checked' : ''} />
+          <span>Ya incluida en Cuentas mensuales (evita duplicarla en Proyección y Calendario)</span>
+        </label>
+
+        <div class="field">
+          <label for="debt-notes">Notas (opcional)</label>
+          <textarea id="debt-notes" name="notes" placeholder="Comentarios adicionales...">${escapeHtml(debt?.notes || '')}</textarea>
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn btn-primary btn-block" type="submit" data-testid="submit-debt">
+          ${isEdit ? 'Guardar cambios' : 'Registrar deuda'}
+        </button>
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#debt-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-debt"]');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const originalAmount = parseCLP(data.get('original_amount'), { allowZero: false });
+    if (!originalAmount) {
+      errBox.textContent = 'Ingresa un monto original válido mayor a $0 CLP.';
+      errBox.hidden = false;
+      return;
+    }
+
+    const rawRemaining = String(data.get('remaining_balance') ?? '').trim();
+    const remainingBalance = rawRemaining
+      ? parseCLP(rawRemaining, { allowZero: true })
+      : originalAmount;
+    if (remainingBalance === null) {
+      errBox.textContent = 'Ingresa un saldo pendiente válido (0 o mayor).';
+      errBox.hidden = false;
+      return;
+    }
+
+    const monthlyInstallment = parseCLP(data.get('monthly_installment'), { allowZero: true });
+    if (monthlyInstallment === null) {
+      errBox.textContent = 'Ingresa una cuota mensual válida (0 o mayor).';
+      errBox.hidden = false;
+      return;
+    }
+
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await onSubmit({
+        debtType: data.get('debt_type'),
+        institution: data.get('institution'),
+        description: data.get('description'),
+        originalAmount,
+        remainingBalance,
+        monthlyInstallment,
+        totalInstallments: Number(data.get('total_installments') || 0),
+        paidInstallments: Number(data.get('paid_installments') || 0),
+        interestRate: data.get('interest_rate'),
+        dueDate: data.get('due_date'),
+        includedInBills: form.querySelector('#debt-included-bills').checked,
+        notes: data.get('notes'),
+      });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo guardar la deuda.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+}
+
+export function openPayDebtModal({ debt, onSubmit }) {
+  const defaultAmount = debt.nextDueAmount || debt.monthly_installment || debt.remaining_balance;
+  const nextNum = debt.nextInstallmentNumber;
+
+  const root = openModalShell({
+    title: 'Registrar pago de deuda',
+    bodyHtml: `
+      <form id="pay-debt-form" class="form-stack">
+        <div class="card" style="padding: 12px; background: var(--surface-muted);">
+          <div class="item-top">
+            <div>
+              <strong>${escapeHtml(debt.institution)} · ${escapeHtml(debt.description)}</strong>
+              <div class="item-meta">Saldo pendiente: ${formatCLP(debt.remaining_balance)}</div>
+            </div>
+            <div class="tabular" style="text-align: right;">
+              <small style="display: block; color: var(--text-soft);">Cuota mensual</small>
+              <strong>${formatCLP(debt.monthly_installment)}</strong>
+            </div>
+          </div>
+        </div>
+
+        ${
+          debt.hasPaidCurrentMonth
+            ? `
+          <div class="alert-banner is-warning">
+            <p class="alert-title">Cuota del mes ya registrada</p>
+            <p class="alert-text">Ya existe un pago regular en este mes. Si deseas amortizar más capital sin duplicar cuota, marca "Abono extraordinario".</p>
+          </div>
+        `
+            : ''
+        }
+
+        <div class="field">
+          <label for="debt-pay-amount">Monto a pagar (CLP)</label>
+          <input
+            id="debt-pay-amount"
+            name="amount"
+            type="text"
+            inputmode="numeric"
+            value="${escapeHtml(formatCLPNumber(defaultAmount))}"
+            required
+          />
+        </div>
+
+        <div class="filter-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+          <div class="field">
+            <label for="debt-pay-date">Fecha de pago</label>
+            <input
+              id="debt-pay-date"
+              name="payment_date"
+              type="date"
+              value="${escapeHtml(getTodayISO())}"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="debt-pay-installment">N° de cuota</label>
+            <input
+              id="debt-pay-installment"
+              name="installment_number"
+              type="number"
+              min="1"
+              value="${nextNum ? escapeHtml(String(nextNum)) : ''}"
+              placeholder="Opcional"
+            />
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="debt-pay-extra" name="is_extra_payment" type="checkbox" />
+          <span>Abono extraordinario (descuenta saldo sin sumar número de cuota)</span>
+        </label>
+
+        <div class="field">
+          <label for="debt-pay-note">Nota (opcional)</label>
+          <input id="debt-pay-note" name="note" type="text" placeholder="Ej: Pago transferencia banco" />
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn btn-success btn-block" type="submit" data-testid="submit-debt-payment">
+          Confirmar pago
+        </button>
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#pay-debt-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-debt-payment"]');
+  const extraCheckbox = form.querySelector('#debt-pay-extra');
+  const instInput = form.querySelector('#debt-pay-installment');
+
+  extraCheckbox.addEventListener('change', () => {
+    instInput.disabled = extraCheckbox.checked;
+    if (extraCheckbox.checked) instInput.value = '';
+    else if (nextNum) instInput.value = String(nextNum);
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const parsedAmount = parseCLP(data.get('amount'), { allowZero: false });
+    if (!parsedAmount) {
+      errBox.textContent = 'Ingresa un monto válido mayor a $0 CLP.';
+      errBox.hidden = false;
+      return;
+    }
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      const isExtra = extraCheckbox.checked;
+      const rawInst = instInput.value.trim();
+      await onSubmit({
+        amount: parsedAmount,
+        paymentDate: data.get('payment_date'),
+        installmentNumber: !isExtra && rawInst ? Number(rawInst) : null,
+        isExtraPayment: isExtra,
+        note: data.get('note'),
+      });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo registrar el pago.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+}
+
+export function openSavingsGoalModal({ goal = null, onSubmit }) {
+  const isEdit = Boolean(goal);
+  const defaultTargetDate = goal?.target_date || getNextMonthKey(getTodayISO().slice(0, 7)) + '-01';
+
+  const root = openModalShell({
+    title: isEdit ? 'Editar meta de ahorro' : 'Nueva meta de ahorro',
+    bodyHtml: `
+      <form id="goal-form" class="form-stack">
+        <div class="field">
+          <label for="goal-name">Nombre de la meta</label>
+          <input
+            id="goal-name"
+            name="name"
+            type="text"
+            placeholder="Ej: Fondo de emergencia, Pie departamento..."
+            value="${escapeHtml(goal?.name || '')}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="goal-target-amount">Monto objetivo (CLP)</label>
+          <input
+            id="goal-target-amount"
+            name="target_amount"
+            type="text"
+            inputmode="numeric"
+            placeholder="Ej: 2.000.000"
+            value="${goal ? escapeHtml(formatCLPNumber(goal.target_amount)) : ''}"
+            required
+          />
+        </div>
+
+        ${
+          !isEdit
+            ? `
+          <div class="field">
+            <label for="goal-initial-amount">Aporte inicial (opcional, CLP)</label>
+            <input
+              id="goal-initial-amount"
+              name="initial_amount"
+              type="text"
+              inputmode="numeric"
+              placeholder="Ej: 0"
+              value="0"
+            />
+          </div>
+        `
+            : ''
+        }
+
+        <div class="field">
+          <label for="goal-target-date">Fecha deseada</label>
+          <input
+            id="goal-target-date"
+            name="target_date"
+            type="date"
+            value="${escapeHtml(defaultTargetDate)}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="goal-description">Descripción (opcional)</label>
+          <textarea id="goal-description" name="description" placeholder="Motivo o detalles de la meta...">${escapeHtml(goal?.description || '')}</textarea>
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn btn-primary btn-block" type="submit" data-testid="submit-goal">
+          ${isEdit ? 'Guardar cambios' : 'Crear meta'}
+        </button>
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#goal-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-goal"]');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const targetAmount = parseCLP(data.get('target_amount'), { allowZero: false });
+    if (!targetAmount) {
+      errBox.textContent = 'Ingresa un monto objetivo válido mayor a $0 CLP.';
+      errBox.hidden = false;
+      return;
+    }
+
+    let initialAmount = 0;
+    if (!isEdit) {
+      const rawInit = String(data.get('initial_amount') ?? '0').trim();
+      const parsedInit = rawInit ? parseCLP(rawInit, { allowZero: true }) : 0;
+      if (parsedInit === null) {
+        errBox.textContent = 'Ingresa un aporte inicial válido (0 o mayor).';
+        errBox.hidden = false;
+        return;
+      }
+      initialAmount = parsedInit;
+    }
+
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await onSubmit({
+        name: data.get('name'),
+        targetAmount,
+        targetDate: data.get('target_date'),
+        initialAmount,
+        description: data.get('description'),
+      });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo guardar la meta.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
+  });
+}
+
+export function openSavingsMovementModal({
+  goal,
+  movementType = SAVINGS_MOVEMENT_TYPES.DEPOSIT,
+  onSubmit,
+}) {
+  const isWithdrawal = movementType === SAVINGS_MOVEMENT_TYPES.WITHDRAWAL;
+
+  const root = openModalShell({
+    title: isWithdrawal ? 'Registrar retiro de meta' : 'Registrar aporte a meta',
+    bodyHtml: `
+      <form id="savings-movement-form" class="form-stack">
+        <div class="card" style="padding: 12px; background: var(--surface-muted);">
+          <div class="item-top">
+            <div>
+              <strong>${escapeHtml(goal.name)}</strong>
+              <div class="item-meta">Objetivo: ${formatCLP(goal.target_amount)}</div>
+            </div>
+            <div class="tabular" style="text-align: right;">
+              <small style="display: block; color: var(--text-soft);">Saldo actual</small>
+              <strong style="color: var(--success);">${formatCLP(goal.currentAmount)}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="sav-mov-amount">Monto del ${isWithdrawal ? 'retiro' : 'aporte'} (CLP)</label>
+          <input
+            id="sav-mov-amount"
+            name="amount"
+            type="text"
+            inputmode="numeric"
+            placeholder="Ej: 100.000"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="sav-mov-date">Fecha</label>
+          <input
+            id="sav-mov-date"
+            name="movement_date"
+            type="date"
+            value="${escapeHtml(getTodayISO())}"
+            required
+          />
+        </div>
+
+        <div class="field">
+          <label for="sav-mov-note">Nota (opcional)</label>
+          <input id="sav-mov-note" name="note" type="text" placeholder="Ej: Ahorro sueldo del mes" />
+        </div>
+
+        <div id="modal-form-error" class="alert-banner is-danger" hidden></div>
+
+        <button class="btn ${isWithdrawal ? 'btn-secondary' : 'btn-success'} btn-block" type="submit" data-testid="submit-savings-movement">
+          ${isWithdrawal ? 'Confirmar retiro' : 'Confirmar aporte'}
+        </button>
+      </form>
+    `,
+  });
+
+  const form = root.querySelector('#savings-movement-form');
+  const errBox = root.querySelector('#modal-form-error');
+  const submitBtn = root.querySelector('[data-testid="submit-savings-movement"]');
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const parsedAmount = parseCLP(data.get('amount'), { allowZero: false });
+    if (!parsedAmount) {
+      errBox.textContent = 'Ingresa un monto válido mayor a $0 CLP.';
+      errBox.hidden = false;
+      return;
+    }
+
+    errBox.hidden = true;
+    submitBtn.disabled = true;
+    try {
+      await onSubmit({
+        movementType,
+        amount: parsedAmount,
+        movementDate: data.get('movement_date'),
+        note: data.get('note'),
+      });
+      closeModal();
+    } catch (err) {
+      errBox.textContent = err.message || 'No se pudo registrar el movimiento.';
+      errBox.hidden = false;
+      submitBtn.disabled = false;
+    }
   });
 }

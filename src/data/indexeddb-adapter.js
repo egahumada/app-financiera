@@ -1,7 +1,7 @@
 // Adaptador de persistencia IndexedDB con respaldo en memoria para entornos de prueba Node.
 
 const DB_NAME = 'mi_control_financiero_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = [
   { name: 'financial_periods', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
@@ -11,6 +11,10 @@ const STORES = [
   { name: 'bill_templates', keyPath: 'id', indexes: [] },
   { name: 'bill_instances', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }] },
   { name: 'bill_payments', keyPath: 'id', indexes: [{ name: 'period_id', keyPath: 'period_id', unique: false }, { name: 'bill_instance_id', keyPath: 'bill_instance_id', unique: false }] },
+  { name: 'debts', keyPath: 'id', indexes: [{ name: 'status', keyPath: 'status', unique: false }] },
+  { name: 'debt_payments', keyPath: 'id', indexes: [{ name: 'debt_id', keyPath: 'debt_id', unique: false }, { name: 'period_id', keyPath: 'period_id', unique: false }] },
+  { name: 'savings_goals', keyPath: 'id', indexes: [{ name: 'status', keyPath: 'status', unique: false }] },
+  { name: 'savings_movements', keyPath: 'id', indexes: [{ name: 'goal_id', keyPath: 'goal_id', unique: false }, { name: 'period_id', keyPath: 'period_id', unique: false }] },
   { name: 'meta', keyPath: 'key', indexes: [] },
 ];
 

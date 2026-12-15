@@ -3,26 +3,60 @@ import { IndexedDBAdapter } from './data/indexeddb-adapter.js';
 import { FinanceRepository } from './data/repository.js';
 import { SupabaseClient } from './data/supabase-client.js';
 import {
+  getCurrentMonthKey,
+  getNextMonthKey,
+  getPreviousMonthKey,
+} from './domain/dates.js';
+import { buildReportCSV, buildReportXLSX } from './domain/export.js';
+import {
+  SAVINGS_MOVEMENT_TYPES,
+  buildFinancialReport,
+} from './domain/finance.js';
+import {
   openAccountModal,
   openBillModal,
   openBudgetModal,
+  openDebtModal,
   openExpenseModal,
   openIncomeModal,
   openMonthModal,
   openPayBillModal,
+  openPayDebtModal,
+  openSavingsGoalModal,
+  openSavingsMovementModal,
 } from './ui/modals.js';
 import { showToast } from './ui/toast.js';
+import { renderAhorroView } from './ui/views/ahorro.js';
+import { renderCalendarioView } from './ui/views/calendario.js';
 import { renderCuentasView } from './ui/views/cuentas.js';
+import { renderDeudasView } from './ui/views/deudas.js';
 import { renderGastosView } from './ui/views/gastos.js';
 import { renderHistorialView } from './ui/views/historial.js';
+import { renderInformesView } from './ui/views/informes.js';
 import { renderIngresosView } from './ui/views/ingresos.js';
 import { renderInicioView } from './ui/views/inicio.js';
 import { renderPresupuestoView } from './ui/views/presupuesto.js';
+import { renderProyeccionView } from './ui/views/proyeccion.js';
+
+const initialMonthKey = getCurrentMonthKey();
 
 const uiState = {
   tab: 'inicio',
+  planTab: 'deudas',
   billFilter: 'all',
   expenseCategoryFilter: 'all',
+  debtFilter: 'active',
+  expandedDebtId: null,
+  expandedGoalId: null,
+  calendarMonthKey: initialMonthKey,
+  calendarSelectedDate: null,
+  calendarFilter: 'all',
+  projectionMonthKey: initialMonthKey,
+  projectionCarryOver: true,
+  projectionIncludeBudgets: true,
+  reportMode: 'monthly',
+  reportMonthKey: initialMonthKey,
+  reportYear: Number(initialMonthKey.slice(0, 4)),
   historyFilters: {
     month: 'all',
     year: 'all',
@@ -71,8 +105,13 @@ function updateHeader() {
 }
 
 function updateNav() {
+  const effectiveTab =
+    ['deudas', 'ahorro', 'calendario', 'proyeccion', 'informes'].includes(uiState.tab)
+      ? 'planificacion'
+      : uiState.tab;
+
   document.querySelectorAll('#bottom-nav .nav-item').forEach((btn) => {
-    const isActive = btn.dataset.tab === uiState.tab;
+    const isActive = btn.dataset.tab === effectiveTab;
     btn.classList.toggle('is-active', isActive);
     if (isActive) {
       btn.setAttribute('aria-current', 'page');
@@ -80,6 +119,15 @@ function updateNav() {
       btn.removeAttribute('aria-current');
     }
   });
+}
+
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function renderActiveView({ preserveSearchFocus = false } = {}) {
@@ -102,12 +150,30 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
     expenses,
     categoryBudgets,
     bills,
+    templates,
+    allIncomes,
+    allExpenses,
+    allBills,
+    allBudgets,
+    debts,
+    debtPayments,
+    debtSummary,
+    savingsGoals,
+    savingsMovements,
+    savingsSummary,
     movements,
     periodComparison,
     summary,
     allPeriodSummaries,
     cloudStatus,
   } = uiState.state;
+
+  const activePlanView =
+    uiState.tab === 'planificacion'
+      ? uiState.planTab
+      : ['deudas', 'ahorro', 'calendario', 'proyeccion', 'informes'].includes(uiState.tab)
+      ? uiState.tab
+      : null;
 
   if (uiState.tab === 'inicio') {
     main.innerHTML = renderInicioView({
@@ -116,6 +182,8 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       summary,
       categoryBudgets,
       periodComparison,
+      debtSummary,
+      savingsSummary,
       cloudStatus,
     });
   } else if (uiState.tab === 'ingresos') {
@@ -157,6 +225,61 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
         }
       }
     }
+  } else if (activePlanView === 'deudas') {
+    main.innerHTML = renderDeudasView({
+      debtSummary,
+      debtFilter: uiState.debtFilter,
+      expandedDebtId: uiState.expandedDebtId,
+    });
+  } else if (activePlanView === 'ahorro') {
+    main.innerHTML = renderAhorroView({
+      savingsSummary,
+      expandedGoalId: uiState.expandedGoalId,
+    });
+  } else if (activePlanView === 'calendario') {
+    main.innerHTML = renderCalendarioView({
+      monthKey: uiState.calendarMonthKey,
+      selectedDate: uiState.calendarSelectedDate,
+      calendarFilter: uiState.calendarFilter,
+      periods,
+      allIncomes,
+      allBills,
+      templates,
+      allExpenses,
+      debts,
+      debtPayments,
+      savingsMovements,
+      savingsGoals,
+    });
+  } else if (activePlanView === 'proyeccion') {
+    main.innerHTML = renderProyeccionView({
+      targetMonthKey: uiState.projectionMonthKey,
+      carryOverBalance: uiState.projectionCarryOver,
+      includeBudgetRemaining: uiState.projectionIncludeBudgets,
+      periods,
+      allIncomes,
+      allBills,
+      templates,
+      allExpenses,
+      allBudgets,
+      debts,
+      debtPayments,
+      savingsMovements,
+    });
+  } else if (activePlanView === 'informes') {
+    main.innerHTML = renderInformesView({
+      reportMode: uiState.reportMode,
+      reportMonthKey: uiState.reportMonthKey,
+      reportYear: uiState.reportYear,
+      periods,
+      allIncomes,
+      allExpenses,
+      allBills,
+      debts,
+      debtPayments,
+      savingsGoals,
+      savingsMovements,
+    });
   }
 }
 
@@ -169,11 +292,18 @@ async function handleAction(target) {
   const action = target.dataset.action;
   if (!action || !uiState.state) return;
 
-  const { activePeriod, incomes, bills, periods, cloudStatus } = uiState.state;
+  const { activePeriod, incomes, bills, periods, debts, savingsGoals, cloudStatus } = uiState.state;
 
   try {
     if (action === 'go-tab') {
       uiState.tab = target.dataset.tab || 'inicio';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'go-plan-tab') {
+      uiState.tab = 'planificacion';
+      uiState.planTab = target.dataset.planTab || 'deudas';
       renderActiveView();
       return;
     }
@@ -202,6 +332,272 @@ async function handleAction(target) {
       return;
     }
 
+    // ------------------------------------------------------------------------
+    // DEUDAS (ETAPA 3)
+    // ------------------------------------------------------------------------
+    if (action === 'set-debt-filter') {
+      uiState.debtFilter = target.dataset.filter || 'active';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'toggle-debt-history') {
+      const debtId = target.dataset.debtId;
+      uiState.expandedDebtId = uiState.expandedDebtId === debtId ? null : debtId;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'open-add-debt') {
+      openDebtModal({
+        onSubmit: async (payload) => {
+          await repo.addDebt(payload);
+          await refreshAndRender();
+          showToast('Deuda registrada correctamente.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'edit-debt') {
+      const debt = debts.find((d) => d.id === target.dataset.debtId);
+      if (!debt) return;
+      openDebtModal({
+        debt,
+        onSubmit: async (payload) => {
+          await repo.updateDebt(debt.id, payload);
+          await refreshAndRender();
+          showToast('Deuda actualizada.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'pay-debt') {
+      const debt = debts.find((d) => d.id === target.dataset.debtId);
+      if (!debt) return;
+      openPayDebtModal({
+        debt,
+        onSubmit: async (payload) => {
+          await repo.payDebt(debt.id, payload);
+          uiState.expandedDebtId = debt.id;
+          await refreshAndRender();
+          showToast('Pago de deuda registrado.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'close-debt') {
+      const debt = debts.find((d) => d.id === target.dataset.debtId);
+      if (!debt) return;
+      if (!confirm(`¿Cerrar la deuda "${debt.institution} · ${debt.description}"?`)) return;
+      await repo.closeDebt(debt.id);
+      await refreshAndRender();
+      showToast('Deuda marcada como cerrada.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'reopen-debt') {
+      const debt = debts.find((d) => d.id === target.dataset.debtId);
+      if (!debt) return;
+      await repo.reopenDebt(debt.id);
+      await refreshAndRender();
+      showToast('Deuda reabierta.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'delete-debt-payment') {
+      const paymentId = target.dataset.paymentId;
+      if (!paymentId) return;
+      if (!confirm('¿Eliminar este pago de deuda y recalcular el saldo pendiente?')) return;
+      await repo.deleteDebtPayment(paymentId);
+      await refreshAndRender();
+      showToast('Pago de deuda eliminado y saldo recalculado.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'delete-debt') {
+      const debt = debts.find((d) => d.id === target.dataset.debtId);
+      if (!debt) return;
+      if (!confirm(`¿Eliminar la deuda "${debt.institution} · ${debt.description}" y todo su historial?`)) return;
+      await repo.deleteDebt(debt.id);
+      await refreshAndRender();
+      showToast('Deuda eliminada.', { type: 'info' });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // METAS DE AHORRO (ETAPA 3)
+    // ------------------------------------------------------------------------
+    if (action === 'toggle-goal-history') {
+      const goalId = target.dataset.goalId;
+      uiState.expandedGoalId = uiState.expandedGoalId === goalId ? null : goalId;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'open-add-goal') {
+      openSavingsGoalModal({
+        onSubmit: async (payload) => {
+          await repo.addSavingsGoal(payload);
+          await refreshAndRender();
+          showToast('Meta de ahorro creada.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'edit-goal') {
+      const goal = savingsGoals.find((g) => g.id === target.dataset.goalId);
+      if (!goal) return;
+      openSavingsGoalModal({
+        goal,
+        onSubmit: async (payload) => {
+          await repo.updateSavingsGoal(goal.id, payload);
+          await refreshAndRender();
+          showToast('Meta de ahorro actualizada.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'add-goal-deposit' || action === 'add-goal-withdrawal') {
+      const goal = savingsGoals.find((g) => g.id === target.dataset.goalId);
+      if (!goal) return;
+      const movementType =
+        action === 'add-goal-withdrawal'
+          ? SAVINGS_MOVEMENT_TYPES.WITHDRAWAL
+          : SAVINGS_MOVEMENT_TYPES.DEPOSIT;
+      openSavingsMovementModal({
+        goal,
+        movementType,
+        onSubmit: async (payload) => {
+          await repo.addSavingsMovement(goal.id, payload);
+          uiState.expandedGoalId = goal.id;
+          await refreshAndRender();
+          showToast(
+            movementType === SAVINGS_MOVEMENT_TYPES.WITHDRAWAL
+              ? 'Retiro registrado.'
+              : 'Aporte registrado en tu meta.',
+            { type: 'success' }
+          );
+        },
+      });
+      return;
+    }
+
+    if (action === 'delete-savings-movement') {
+      const movementId = target.dataset.movementId;
+      if (!movementId) return;
+      if (!confirm('¿Eliminar este movimiento de ahorro?')) return;
+      await repo.deleteSavingsMovement(movementId);
+      await refreshAndRender();
+      showToast('Movimiento de ahorro eliminado.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'delete-goal') {
+      const goal = savingsGoals.find((g) => g.id === target.dataset.goalId);
+      if (!goal) return;
+      if (!confirm(`¿Eliminar la meta "${goal.name}" y todos sus movimientos?`)) return;
+      await repo.deleteSavingsGoal(goal.id);
+      await refreshAndRender();
+      showToast('Meta de ahorro eliminada.', { type: 'info' });
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // CALENDARIO Y PROYECCIÓN (ETAPA 3)
+    // ------------------------------------------------------------------------
+    if (action === 'calendar-prev-month') {
+      uiState.calendarMonthKey = getPreviousMonthKey(uiState.calendarMonthKey);
+      uiState.calendarSelectedDate = null;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'calendar-next-month') {
+      uiState.calendarMonthKey = getNextMonthKey(uiState.calendarMonthKey);
+      uiState.calendarSelectedDate = null;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'select-calendar-day') {
+      const dateStr = target.dataset.date;
+      uiState.calendarSelectedDate =
+        uiState.calendarSelectedDate === dateStr ? null : dateStr;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'clear-calendar-day') {
+      uiState.calendarSelectedDate = null;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'set-calendar-filter') {
+      uiState.calendarFilter = target.dataset.filter || 'all';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'projection-prev-month') {
+      uiState.projectionMonthKey = getPreviousMonthKey(uiState.projectionMonthKey);
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'projection-next-month') {
+      uiState.projectionMonthKey = getNextMonthKey(uiState.projectionMonthKey);
+      renderActiveView();
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // EXPORTACIÓN DE INFORMES (ETAPA 3)
+    // ------------------------------------------------------------------------
+    if (action === 'export-report-csv' || action === 'export-report-xlsx') {
+      const report = buildFinancialReport({
+        mode: uiState.reportMode,
+        monthKey: uiState.reportMonthKey,
+        year: uiState.reportYear,
+        periods,
+        incomes: uiState.state.allIncomes,
+        expenses: uiState.state.allExpenses,
+        bills: uiState.state.allBills,
+        debts,
+        debtPayments: uiState.state.debtPayments,
+        savingsGoals,
+        savingsMovements: uiState.state.savingsMovements,
+      });
+
+      const slug = uiState.reportMode === 'annual' ? `${report.year}` : report.monthKey;
+      if (action === 'export-report-csv') {
+        const csv = buildReportCSV(report);
+        triggerBlobDownload(
+          new Blob([csv], { type: 'text/csv;charset=utf-8;' }),
+          `informe-financiero-${slug}.csv`
+        );
+        showToast('Informe CSV exportado.', { type: 'success' });
+      } else {
+        const xlsxBytes = buildReportXLSX(report);
+        triggerBlobDownload(
+          new Blob([xlsxBytes], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          }),
+          `informe-financiero-${slug}.xlsx`
+        );
+        showToast('Informe Excel (.xlsx) exportado.', { type: 'success' });
+      }
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // ETAPAS 1 Y 2 (GASTOS, PRESUPUESTOS, INGRESOS, CUENTAS, MESES, CUENTA)
+    // ------------------------------------------------------------------------
     if (action === 'open-add-expense') {
       openExpenseModal({
         activePeriod,
@@ -395,12 +791,21 @@ async function handleAction(target) {
         activePeriod,
         onSelectPeriod: async (periodId) => {
           await repo.setActivePeriod(periodId);
+          const selected = periods.find((p) => p.id === periodId);
+          if (selected) {
+            uiState.calendarMonthKey = selected.month_key;
+            uiState.projectionMonthKey = selected.month_key;
+            uiState.reportMonthKey = selected.month_key;
+          }
           await refreshAndRender();
           showToast('Período cambiado.', { type: 'info' });
         },
         onCreatePeriod: async (monthKey, options) => {
           const res = await repo.createPeriod(monthKey, options);
           uiState.expandedHistoryPeriodId = res.period.id;
+          uiState.calendarMonthKey = res.period.month_key;
+          uiState.projectionMonthKey = res.period.month_key;
+          uiState.reportMonthKey = res.period.month_key;
           await refreshAndRender();
           if (res.created) {
             showToast(
@@ -470,13 +875,10 @@ async function handleAction(target) {
         },
         onExportBackup: async () => {
           const json = await repo.exportBackupJSON();
-          const blob = new Blob([json], { type: 'application/json' });
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `respaldo-finanzas-${uiState.state.activePeriod?.month_key || 'actual'}.json`;
-          a.click();
-          URL.revokeObjectURL(url);
+          triggerBlobDownload(
+            new Blob([json], { type: 'application/json' }),
+            `respaldo-finanzas-${uiState.state.activePeriod?.month_key || 'actual'}.json`
+          );
           showToast('Respaldo JSON descargado.', { type: 'success' });
         },
       });
@@ -525,6 +927,40 @@ function bindEvents() {
     if (filterKey && filterKey !== 'query') {
       uiState.historyFilters[filterKey] = event.target.value;
       renderActiveView();
+      return;
+    }
+
+    const projCtrl = event.target?.dataset?.projectionControl;
+    if (projCtrl === 'monthKey' && event.target.value) {
+      uiState.projectionMonthKey = event.target.value;
+      renderActiveView();
+      return;
+    }
+    if (projCtrl === 'carryOverBalance') {
+      uiState.projectionCarryOver = Boolean(event.target.checked);
+      renderActiveView();
+      return;
+    }
+    if (projCtrl === 'includeBudgetRemaining') {
+      uiState.projectionIncludeBudgets = Boolean(event.target.checked);
+      renderActiveView();
+      return;
+    }
+
+    const reportFilter = event.target?.dataset?.reportFilter;
+    if (reportFilter === 'mode') {
+      uiState.reportMode = event.target.value;
+      renderActiveView();
+      return;
+    }
+    if (reportFilter === 'monthKey' && event.target.value) {
+      uiState.reportMonthKey = event.target.value;
+      renderActiveView();
+      return;
+    }
+    if (reportFilter === 'year' && event.target.value) {
+      uiState.reportYear = Number(event.target.value);
+      renderActiveView();
     }
   });
 }
@@ -532,6 +968,12 @@ function bindEvents() {
 async function bootstrap() {
   bindEvents();
   uiState.state = await repo.init({ seedSamplesOnFirstRun: true });
+  if (uiState.state?.activePeriod?.month_key) {
+    uiState.calendarMonthKey = uiState.state.activePeriod.month_key;
+    uiState.projectionMonthKey = uiState.state.activePeriod.month_key;
+    uiState.reportMonthKey = uiState.state.activePeriod.month_key;
+    uiState.reportYear = uiState.state.activePeriod.year;
+  }
   renderActiveView();
 
   if ('serviceWorker' in navigator) {
