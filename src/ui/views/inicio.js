@@ -6,6 +6,7 @@ import {
   BILL_TYPE_LABELS,
   getEffectiveBillStatus,
 } from '../../domain/finance.js';
+import { renderCharacterSprite } from '../character.js';
 import { escapeHtml } from '../utils.js';
 
 function formatDeltaText(comparison, { invertPolarity = false } = {}) {
@@ -29,6 +30,7 @@ export function renderInicioView({
   periodComparison,
   debtSummary,
   savingsSummary,
+  pendingOccurrencesCount = 0,
   cloudStatus,
 }) {
   const heroClass = !summary.hasConfiguredIncome
@@ -107,6 +109,55 @@ export function renderInicioView({
         </div>
         <div class="progress-track" aria-hidden="true">
           <div class="progress-fill" style="width: ${summary.hasConfiguredIncome ? clampedWidth : 0}%"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card hero-card-anime" data-testid="inicio-character-card">
+      <div class="companion-row">
+        ${renderCharacterSprite({
+          state:
+            summary.isDeficit || alerts.length > 0 || summary.overdueCount > 0
+              ? 'worried'
+              : !summary.hasConfiguredIncome
+              ? 'thinking'
+              : summary.paidCount > 0 && summary.pendingCount === 0
+              ? 'celebrating'
+              : 'greeting',
+          heightPx: 108,
+          testId: 'inicio-character-sprite',
+        })}
+        <div class="companion-copy">
+          <div class="item-meta">
+            <span class="badge badge-primary">Asistente Personal</span>
+            ${pendingOccurrencesCount > 0 ? `<span class="badge badge-pending">${pendingOccurrencesCount} recurrentes pend.</span>` : ''}
+          </div>
+          <strong style="font-size: 0.96rem;">
+            ${
+              summary.isDeficit
+                ? 'Atención: este mes presenta déficit'
+                : alerts.length > 0
+                ? `Tienes ${alerts.length} ${alerts.length === 1 ? 'alerta activa' : 'alertas activas'}`
+                : !summary.hasConfiguredIncome
+                ? 'Configura tus ingresos reales del período'
+                : '¡Tus finanzas van bajo control!'
+            }
+          </strong>
+          <p class="field-hint">
+            ${
+              cloudStatus?.authenticated
+                ? `Sesión protegida (${escapeHtml(cloudStatus.userEmail || '')})`
+                : 'Modo local activo · Configura patrón o Passkey para mayor seguridad.'
+            }
+          </p>
+          <div style="margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-soft btn-xs" data-action="go-tab" data-tab="seguridad">
+              Seguridad y bloqueo
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" data-action="go-tab" data-tab="analisis">
+              Análisis inteligente
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -442,10 +493,13 @@ export function renderInicioView({
       </div>
 
       <div class="filter-pills" style="margin-top: 10px;">
+        <button type="button" class="pill-btn" data-action="go-tab" data-tab="analisis">Análisis inteligente</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="recurrentes">Recurrentes${pendingOccurrencesCount > 0 ? ` (${pendingOccurrencesCount})` : ''}</button>
         <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="deudas">Deudas</button>
         <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="ahorro">Ahorro</button>
         <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="calendario">Calendario</button>
         <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="proyeccion">Proyección</button>
+        <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="cierres">Cierres</button>
         <button type="button" class="pill-btn" data-action="go-plan-tab" data-plan-tab="informes">Informes</button>
       </div>
     </section>

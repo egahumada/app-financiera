@@ -1,6 +1,7 @@
 // Cliente ligero para Supabase Auth y PostgREST (sin claves privadas).
 
 const SESSION_STORAGE_KEY = 'mcf_supabase_session';
+export const MAX_SESSION_AGE_MS = 8 * 60 * 60 * 1000; // 8 horas máximas desde autenticación
 
 export function translateSupabaseError(rawMessage = '', status = 0) {
   const msg = String(rawMessage || '').toLowerCase();
@@ -67,8 +68,17 @@ export class SupabaseClient {
     }
   }
 
-  _persistSession(session) {
-    this.session = session || null;
+  _persistSession(session, { preserveAuthenticatedAt = false } = {}) {
+    if (session) {
+      const authenticatedAt =
+        preserveAuthenticatedAt && this.session?.authenticated_at
+          ? this.session.authenticated_at
+          : Number(session.authenticated_at) || Date.now();
+      this.session = { ...session, authenticated_at: authenticatedAt };
+    } else {
+      this.session = null;
+    }
+
     if (!this.storage) return;
     try {
       if (this.session) {
@@ -88,11 +98,28 @@ export class SupabaseClient {
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed?.access_token || !parsed?.user?.id) return null;
-      this.session = parsed;
+      const authenticatedAt = Number(parsed.authenticated_at) || Date.now();
+      this.session = { ...parsed, authenticated_at: authenticatedAt };
+      if (!parsed.authenticated_at) {
+        this.storage.setItem(SESSION_STORAGE_KEY, JSON.stringify(this.session));
+      }
       return this.session;
     } catch {
       return null;
     }
+  }
+
+  isSessionExpired(nowMs = Date.now()) {
+    if (!this.session?.user?.id) return false;
+    const authAt = Number(this.session.authenticated_at);
+    if (!Number.isFinite(authAt) || authAt <= 0) return true;
+    return nowMs - authAt >= MAX_SESSION_AGE_MS;
+  }
+
+  getSessionRemainingMs(nowMs = Date.now()) {
+    if (!this.session?.user?.id) return 0;
+    const authAt = Number(this.session.authenticated_at) || 0;
+    return Math.max(0, MAX_SESSION_AGE_MS - (nowMs - authAt));
   }
 
   getUser() {
@@ -181,6 +208,13 @@ export class SupabaseClient {
 
   async refreshSession() {
     if (!this.isConfigured || !this.session?.refresh_token) return null;
+    if (this.isSessionExpired()) {
+      this._persistSession(null);
+      this._emitAuthChange('SIGNED_OUT', null);
+      const err = new Error('La sesión expiró al alcanzar el límite de 8 horas.');
+      err.code = 'SESSION_EXPIRED';
+      throw err;
+    }
     if (this._refreshPromise) return this._refreshPromise;
 
     this._refreshPromise = (async () => {
@@ -191,9 +225,9 @@ export class SupabaseClient {
           body: JSON.stringify({ refresh_token: this.session.refresh_token }),
         });
         const data = await this._parseResponse(res);
-        this._persistSession(data);
-        this._emitAuthChange('TOKEN_REFRESHED', data);
-        return data;
+        this._persistSession(data, { preserveAuthenticatedAt: true });
+        this._emitAuthChange('TOKEN_REFRESHED', this.session);
+        return this.session;
       } catch (err) {
         if (err.status === 400 || err.status === 401) {
           this._persistSession(null);

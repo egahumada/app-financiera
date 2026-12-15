@@ -31,6 +31,16 @@ import {
   isValidISODate,
   parseMonthKey,
 } from '../domain/dates.js';
+import {
+  ASSOCIATED_ACCOUNTS,
+  DEFAULT_REMINDER_PREFERENCES,
+  RECURRING_FREQUENCIES,
+  buildMonthlyClosureSnapshot,
+  buildSmartReminders,
+  detectDuplicateMovements,
+  generateOccurrencesForRule,
+  mapAccountToPaymentMethod,
+} from '../domain/automation.js';
 
 export function generateUUID() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -114,6 +124,9 @@ export class FinanceRepository {
       }
     }
 
+    await this.processDueRecurringRules();
+    await this.ensurePastMonthClosures();
+
     return this.getState();
   }
 
@@ -130,6 +143,10 @@ export class FinanceRepository {
       debtPaymentsRaw,
       savingsGoalsRaw,
       savingsMovementsRaw,
+      recurringRulesRaw,
+      recurringOccurrencesRaw,
+      monthlyClosuresRaw,
+      reminderPrefsRaw,
       activeMeta,
     ] = await Promise.all([
       this.storage.getAll('financial_periods'),
@@ -143,6 +160,10 @@ export class FinanceRepository {
       this.storage.getAll('debt_payments'),
       this.storage.getAll('savings_goals'),
       this.storage.getAll('savings_movements'),
+      this.storage.getAll('recurring_rules'),
+      this.storage.getAll('recurring_occurrences'),
+      this.storage.getAll('monthly_closures'),
+      this.storage.getAll('reminder_preferences'),
       this.storage.getByKey('meta', 'active_period_id'),
     ]);
 
@@ -246,6 +267,38 @@ export class FinanceRepository {
       activePeriod?.id || null
     );
 
+    const recurringRules = [...recurringRulesRaw].sort((a, b) =>
+      String(a.next_run_date || '').localeCompare(String(b.next_run_date || ''))
+    );
+    const recurringOccurrences = [...recurringOccurrencesRaw].sort((a, b) =>
+      String(b.scheduled_date || '').localeCompare(String(a.scheduled_date || ''))
+    );
+    const pendingOccurrencesCount = recurringOccurrences.filter(
+      (o) => o.status === 'pending'
+    ).length;
+    const monthlyClosures = [...monthlyClosuresRaw].sort((a, b) =>
+      String(b.month_key || '').localeCompare(String(a.month_key || ''))
+    );
+    const reminderPreferences = reminderPrefsRaw[0]
+      ? { ...DEFAULT_REMINDER_PREFERENCES, ...reminderPrefsRaw[0] }
+      : { ...DEFAULT_REMINDER_PREFERENCES };
+
+    const smartReminders = buildSmartReminders({
+      activePeriod,
+      periods,
+      incomes: incomesRaw,
+      expenses: expensesRaw,
+      bills: billsRaw,
+      billTemplates: templates,
+      budgets: budgetsRaw,
+      debts: debtSummary.items,
+      debtPayments: debtPaymentsRaw,
+      savingsMovements: savingsMovementsRaw,
+      recurringOccurrences,
+      preferences: reminderPreferences,
+      referenceDate,
+    });
+
     const isConfigured = Boolean(this.supabase?.isConfigured);
     const isAuthenticated = this._isCloudReady;
     const cloudState = !isConfigured
@@ -276,6 +329,12 @@ export class FinanceRepository {
       savingsGoals: savingsSummary.items,
       savingsMovements: savingsMovementsRaw,
       savingsSummary,
+      recurringRules,
+      recurringOccurrences,
+      pendingOccurrencesCount,
+      monthlyClosures,
+      reminderPreferences,
+      smartReminders,
       movements,
       periodComparison,
       summary,
@@ -1790,6 +1849,447 @@ export class FinanceRepository {
   }
 
   // --------------------------------------------------------------------------
+  // AUTOMATIZACIÓN FINANCIERA INTELIGENTE (ETAPA 5)
+  // --------------------------------------------------------------------------
+
+  async checkDuplicateMovement(candidate = {}) {
+    const [expenses, incomes] = await Promise.all([
+      this.storage.getAll('expenses'),
+      this.storage.getAll('incomes'),
+    ]);
+    return detectDuplicateMovements(candidate, { expenses, incomes });
+  }
+
+  async addRecurringRule({
+    description,
+    amount,
+    movementType = 'expense',
+    category,
+    associatedAccount = 'Cuenta Corriente',
+    frequency = 'monthly',
+    customIntervalDays = null,
+    startDate = getTodayISO(),
+    endDate = null,
+    isActive = true,
+    autoRegister = false,
+  }) {
+    const cleanDesc = String(description ?? '').trim();
+    if (!cleanDesc) throw new Error('Ingresa una descripción para el movimiento recurrente.');
+
+    const cleanAmount = Math.round(Number(amount));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      throw new Error('El monto debe ser mayor a $0 CLP.');
+    }
+
+    const cleanType = movementType === 'income' ? 'income' : 'expense';
+    const validCategories = cleanType === 'income' ? INCOME_CONCEPTS : EXPENSE_CATEGORIES;
+    const cleanCategory = validCategories.includes(category) ? category : validCategories[0];
+    const cleanAccount =
+      String(associatedAccount ?? '').trim() || ASSOCIATED_ACCOUNTS[0];
+
+    const cleanFreq = Object.keys(RECURRING_FREQUENCIES).includes(frequency)
+      ? frequency
+      : 'monthly';
+    let cleanInterval = null;
+    if (cleanFreq === 'custom') {
+      cleanInterval = Math.round(Number(customIntervalDays));
+      if (!Number.isFinite(cleanInterval) || cleanInterval <= 0) {
+        throw new Error('Ingresa un intervalo en días mayor a 0 para la frecuencia personalizada.');
+      }
+    }
+
+    const cleanStart = String(startDate || getTodayISO()).trim();
+    if (!isValidISODate(cleanStart)) {
+      throw new Error('La fecha de inicio no es válida.');
+    }
+
+    let cleanEnd = null;
+    if (endDate !== null && endDate !== undefined && String(endDate).trim() !== '') {
+      cleanEnd = String(endDate).trim();
+      if (!isValidISODate(cleanEnd)) {
+        throw new Error('La fecha de término no es válida.');
+      }
+      if (cleanEnd < cleanStart) {
+        throw new Error('La fecha de término no puede ser anterior a la fecha de inicio.');
+      }
+    }
+
+    const anchorDay = Number.parseInt(cleanStart.slice(8, 10), 10) || 1;
+    const rule = {
+      id: this.idGenerator(),
+      description: cleanDesc,
+      amount: cleanAmount,
+      movement_type: cleanType,
+      category: cleanCategory,
+      associated_account: cleanAccount,
+      frequency: cleanFreq,
+      custom_interval_days: cleanInterval,
+      anchor_day: anchorDay,
+      start_date: cleanStart,
+      end_date: cleanEnd,
+      next_run_date: cleanStart,
+      is_active: Boolean(isActive),
+      auto_register: Boolean(autoRegister),
+      created_at: nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('recurring_rules', rule);
+    await this._cloudUpsert('recurring_rules', [this._withUser(rule)], 'id');
+
+    await this.processDueRecurringRules();
+    return (await this.storage.getByKey('recurring_rules', rule.id)) || rule;
+  }
+
+  async updateRecurringRule(ruleId, patch = {}) {
+    const existing = await this.storage.getByKey('recurring_rules', ruleId);
+    if (!existing) throw new Error('No se encontró el movimiento recurrente.');
+
+    const description =
+      patch.description !== undefined ? String(patch.description).trim() : existing.description;
+    if (!description) throw new Error('La descripción es obligatoria.');
+
+    const rawAmount = patch.amount !== undefined ? patch.amount : existing.amount;
+    const amount = Math.round(Number(rawAmount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('El monto debe ser mayor a $0 CLP.');
+    }
+
+    const movementType =
+      patch.movement_type !== undefined || patch.movementType !== undefined
+        ? (patch.movement_type ?? patch.movementType) === 'income'
+          ? 'income'
+          : 'expense'
+        : existing.movement_type;
+
+    const validCategories = movementType === 'income' ? INCOME_CONCEPTS : EXPENSE_CATEGORIES;
+    const rawCat = patch.category !== undefined ? String(patch.category).trim() : existing.category;
+    const category = validCategories.includes(rawCat) ? rawCat : validCategories[0];
+
+    const associatedAccount =
+      patch.associated_account !== undefined || patch.associatedAccount !== undefined
+        ? String(patch.associated_account ?? patch.associatedAccount).trim() || 'Cuenta Corriente'
+        : existing.associated_account;
+
+    const frequency =
+      patch.frequency !== undefined && Object.keys(RECURRING_FREQUENCIES).includes(patch.frequency)
+        ? patch.frequency
+        : existing.frequency;
+
+    let customIntervalDays = existing.custom_interval_days;
+    if (frequency === 'custom') {
+      const rawInt = patch.custom_interval_days ?? patch.customIntervalDays ?? existing.custom_interval_days;
+      customIntervalDays = Math.round(Number(rawInt));
+      if (!Number.isFinite(customIntervalDays) || customIntervalDays <= 0) {
+        throw new Error('El intervalo personalizado debe ser mayor a 0 días.');
+      }
+    } else {
+      customIntervalDays = null;
+    }
+
+    const startDate =
+      patch.start_date !== undefined
+        ? String(patch.start_date).trim()
+        : patch.startDate !== undefined
+        ? String(patch.startDate).trim()
+        : existing.start_date;
+    if (!isValidISODate(startDate)) throw new Error('La fecha de inicio no es válida.');
+
+    let endDate = existing.end_date;
+    const rawEnd = patch.end_date !== undefined ? patch.end_date : patch.endDate;
+    if (rawEnd !== undefined) {
+      if (rawEnd === null || String(rawEnd).trim() === '') {
+        endDate = null;
+      } else {
+        const cleanEnd = String(rawEnd).trim();
+        if (!isValidISODate(cleanEnd)) throw new Error('La fecha de término no es válida.');
+        if (cleanEnd < startDate) {
+          throw new Error('La fecha de término no puede ser anterior a la de inicio.');
+        }
+        endDate = cleanEnd;
+      }
+    }
+
+    const nextRunDate =
+      patch.next_run_date !== undefined
+        ? String(patch.next_run_date).trim()
+        : patch.nextRunDate !== undefined
+        ? String(patch.nextRunDate).trim()
+        : existing.next_run_date;
+    if (!isValidISODate(nextRunDate)) throw new Error('La próxima fecha de ejecución no es válida.');
+
+    const updated = {
+      ...existing,
+      description,
+      amount,
+      movement_type: movementType,
+      category,
+      associated_account: associatedAccount,
+      frequency,
+      custom_interval_days: customIntervalDays,
+      anchor_day: Number.parseInt(startDate.slice(8, 10), 10) || existing.anchor_day || 1,
+      start_date: startDate,
+      end_date: endDate,
+      next_run_date: nextRunDate,
+      is_active:
+        patch.is_active !== undefined
+          ? Boolean(patch.is_active)
+          : patch.isActive !== undefined
+          ? Boolean(patch.isActive)
+          : existing.is_active,
+      auto_register:
+        patch.auto_register !== undefined
+          ? Boolean(patch.auto_register)
+          : patch.autoRegister !== undefined
+          ? Boolean(patch.autoRegister)
+          : existing.auto_register,
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('recurring_rules', updated);
+    await this._cloudUpsert('recurring_rules', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async deleteRecurringRule(ruleId) {
+    const existing = await this.storage.getByKey('recurring_rules', ruleId);
+    if (!existing) return false;
+
+    const occs = await this.storage.getByIndex('recurring_occurrences', 'rule_id', ruleId);
+    for (const occ of occs) {
+      await this.storage.delete('recurring_occurrences', occ.id);
+      await this._cloudDelete('recurring_occurrences', `id=eq.${encodeURIComponent(occ.id)}`);
+    }
+
+    await this.storage.delete('recurring_rules', ruleId);
+    await this._cloudDelete('recurring_rules', `id=eq.${encodeURIComponent(ruleId)}`);
+    return true;
+  }
+
+  async processDueRecurringRules({ referenceDate = getTodayISO() } = {}) {
+    const [rules, existingOccurrences] = await Promise.all([
+      this.storage.getAll('recurring_rules'),
+      this.storage.getAll('recurring_occurrences'),
+    ]);
+
+    const createdOccurrences = [];
+    for (const rule of rules) {
+      if (rule.is_active === false) continue;
+      if (!rule.next_run_date || rule.next_run_date > referenceDate) continue;
+
+      const { newOccurrences, nextRunDate } = generateOccurrencesForRule({
+        rule,
+        existingOccurrences: [...existingOccurrences, ...createdOccurrences],
+        upToDateISO: referenceDate,
+        idGenerator: () => this.idGenerator(),
+      });
+
+      if (newOccurrences.length > 0) {
+        for (const occ of newOccurrences) {
+          if (rule.auto_register) {
+            const record = await this._materializeOccurrence(occ);
+            occ.status = 'confirmed';
+            occ.linked_record_id = record.id;
+            occ.confirmed_at = nowISO();
+          }
+          await this.storage.put('recurring_occurrences', occ);
+          await this._cloudUpsert('recurring_occurrences', [this._withUser(occ)], 'id');
+          createdOccurrences.push(occ);
+        }
+      }
+
+      if (nextRunDate && nextRunDate !== rule.next_run_date) {
+        const updatedRule = { ...rule, next_run_date: nextRunDate, updated_at: nowISO() };
+        await this.storage.put('recurring_rules', updatedRule);
+        await this._cloudUpsert('recurring_rules', [this._withUser(updatedRule)], 'id');
+      }
+    }
+
+    return createdOccurrences;
+  }
+
+  async _materializeOccurrence(occ, { amount, date, associatedAccount } = {}) {
+    const finalAmount = Math.round(Number(amount ?? occ.amount));
+    const finalDate = String(date || occ.scheduled_date || getTodayISO()).trim();
+    const finalAccount = String(associatedAccount || occ.associated_account || 'Cuenta Corriente').trim();
+
+    if (occ.movement_type === 'income') {
+      const targetPeriod = await this._resolvePeriodForDate(finalDate);
+      return this.addIncome({
+        periodId: targetPeriod.id,
+        concept: occ.category,
+        amount: finalAmount,
+        incomeDate: finalDate,
+        description: `${occ.description} (${finalAccount})`,
+      });
+    }
+
+    return this.addExpense({
+      expenseDate: finalDate,
+      description: occ.description,
+      category: occ.category,
+      amount: finalAmount,
+      paymentMethod: mapAccountToPaymentMethod(finalAccount),
+    });
+  }
+
+  async confirmRecurringOccurrence(
+    occurrenceId,
+    { amount = null, date = null, associatedAccount = null } = {}
+  ) {
+    const occ = await this.storage.getByKey('recurring_occurrences', occurrenceId);
+    if (!occ) throw new Error('No se encontró la ocurrencia recurrente.');
+    if (occ.status === 'confirmed') {
+      throw new Error('Este movimiento recurrente ya fue confirmado anteriormente.');
+    }
+
+    const finalAmount =
+      amount !== null && amount !== undefined ? Math.round(Number(amount)) : occ.amount;
+    if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
+      throw new Error('El monto a confirmar debe ser mayor a $0 CLP.');
+    }
+    const finalDate = String(date || occ.scheduled_date).trim();
+    if (!isValidISODate(finalDate)) {
+      throw new Error('La fecha de confirmación no es válida.');
+    }
+    const finalAccount = associatedAccount || occ.associated_account || 'Cuenta Corriente';
+
+    const createdRecord = await this._materializeOccurrence(occ, {
+      amount: finalAmount,
+      date: finalDate,
+      associatedAccount: finalAccount,
+    });
+
+    const updatedOcc = {
+      ...occ,
+      amount: finalAmount,
+      scheduled_date: finalDate,
+      associated_account: finalAccount,
+      status: 'confirmed',
+      linked_record_id: createdRecord.id,
+      confirmed_at: nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('recurring_occurrences', updatedOcc);
+    await this._cloudUpsert('recurring_occurrences', [this._withUser(updatedOcc)], 'id');
+    return { occurrence: updatedOcc, record: createdRecord };
+  }
+
+  async skipRecurringOccurrence(occurrenceId) {
+    const occ = await this.storage.getByKey('recurring_occurrences', occurrenceId);
+    if (!occ) throw new Error('No se encontró la ocurrencia.');
+    if (occ.status === 'confirmed') {
+      throw new Error('No puedes omitir una ocurrencia que ya fue confirmada.');
+    }
+    const updated = {
+      ...occ,
+      status: 'skipped',
+      updated_at: nowISO(),
+    };
+    await this.storage.put('recurring_occurrences', updated);
+    await this._cloudUpsert('recurring_occurrences', [this._withUser(updated)], 'id');
+    return updated;
+  }
+
+  async generateMonthlyClosure(periodId, { isAutoGenerated = false, referenceDate = getTodayISO() } = {}) {
+    const period = await this.storage.getByKey('financial_periods', periodId);
+    if (!period) throw new Error('No se encontró el período para cerrar.');
+
+    const [
+      periods,
+      allIncomes,
+      allExpenses,
+      allBills,
+      allBudgets,
+      debts,
+      debtPayments,
+      savingsGoals,
+      savingsMovements,
+      existingClosures,
+    ] = await Promise.all([
+      this.storage.getAll('financial_periods'),
+      this.storage.getAll('incomes'),
+      this.storage.getAll('expenses'),
+      this.storage.getAll('bill_instances'),
+      this.storage.getAll('category_budgets'),
+      this.storage.getAll('debts'),
+      this.storage.getAll('debt_payments'),
+      this.storage.getAll('savings_goals'),
+      this.storage.getAll('savings_movements'),
+      this.storage.getAll('monthly_closures'),
+    ]);
+
+    const snapshot = buildMonthlyClosureSnapshot({
+      period,
+      periods,
+      allIncomes,
+      allExpenses,
+      allBills,
+      allBudgets,
+      debts,
+      debtPayments,
+      savingsGoals,
+      savingsMovements,
+      referenceDate,
+    });
+
+    const existing = existingClosures.find((c) => c.month_key === period.month_key);
+    const record = {
+      id: existing?.id || this.idGenerator(),
+      period_id: period.id,
+      month_key: period.month_key,
+      label: period.label,
+      is_auto_generated: existing ? existing.is_auto_generated : Boolean(isAutoGenerated),
+      snapshot,
+      closed_at: nowISO(),
+      created_at: existing?.created_at || nowISO(),
+      updated_at: nowISO(),
+    };
+
+    await this.storage.put('monthly_closures', record);
+    await this._cloudUpsert('monthly_closures', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  async ensurePastMonthClosures({ referenceDate = getTodayISO() } = {}) {
+    const currentMk = String(referenceDate || getTodayISO()).slice(0, 7);
+    const [periods, closures] = await Promise.all([
+      this.storage.getAll('financial_periods'),
+      this.storage.getAll('monthly_closures'),
+    ]);
+    const existingKeys = new Set(closures.map((c) => c.month_key));
+    const generated = [];
+
+    for (const p of periods) {
+      if (p.month_key < currentMk && !existingKeys.has(p.month_key)) {
+        const c = await this.generateMonthlyClosure(p.id, {
+          isAutoGenerated: true,
+          referenceDate,
+        });
+        generated.push(c);
+      }
+    }
+    return generated;
+  }
+
+  async saveReminderPreferences(patch = {}) {
+    const existingAll = await this.storage.getAll('reminder_preferences');
+    const existing = existingAll[0] || null;
+    const record = {
+      ...DEFAULT_REMINDER_PREFERENCES,
+      ...(existing || {}),
+      ...patch,
+      id: existing?.id || this.idGenerator(),
+      created_at: existing?.created_at || nowISO(),
+      updated_at: nowISO(),
+    };
+    await this.storage.put('reminder_preferences', record);
+    await this._cloudUpsert('reminder_preferences', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  // --------------------------------------------------------------------------
   // SINCRONIZACIÓN Y RESPALDO SUPABASE
   // --------------------------------------------------------------------------
 
@@ -1880,6 +2380,31 @@ export class FinanceRepository {
       }
     }
 
+    let stage5SchemaMissing = false;
+    let cloudRecurringRules = [];
+    let cloudRecurringOccurrences = [];
+    let cloudMonthlyClosures = [];
+    let cloudReminderPrefs = [];
+    try {
+      [
+        cloudRecurringRules,
+        cloudRecurringOccurrences,
+        cloudMonthlyClosures,
+        cloudReminderPrefs,
+      ] = await Promise.all([
+        this.supabase.select('recurring_rules', `${filter}`),
+        this.supabase.select('recurring_occurrences', `${filter}`),
+        this.supabase.select('monthly_closures', `${filter}`),
+        this.supabase.select('reminder_preferences', `${filter}`),
+      ]);
+    } catch (err) {
+      if (err.status === 404 || /PGRST205|does not exist|not found/i.test(err.message)) {
+        stage5SchemaMissing = true;
+      } else {
+        throw err;
+      }
+    }
+
     const localPeriods = await this.storage.getAll('financial_periods');
     const localTemplates = await this.storage.getAll('bill_templates');
     const localIncomes = await this.storage.getAll('incomes');
@@ -1891,6 +2416,10 @@ export class FinanceRepository {
     const localDebtPayments = await this.storage.getAll('debt_payments');
     const localSavingsGoals = await this.storage.getAll('savings_goals');
     const localSavingsMovements = await this.storage.getAll('savings_movements');
+    const localRecurringRules = await this.storage.getAll('recurring_rules');
+    const localRecurringOccurrences = await this.storage.getAll('recurring_occurrences');
+    const localMonthlyClosures = await this.storage.getAll('monthly_closures');
+    const localReminderPrefs = await this.storage.getAll('reminder_preferences');
 
     // Si la nube está vacía y hay datos locales, respaldar los datos locales hacia Supabase
     if (cloudPeriods.length === 0 && localPeriods.length > 0) {
@@ -1974,6 +2503,37 @@ export class FinanceRepository {
         }
         await this.storage.put('meta', { key: 'stage3_cloud_seeded', value: true });
       }
+      if (!stage5SchemaMissing) {
+        if (localRecurringRules.length) {
+          await this.supabase.upsert(
+            'recurring_rules',
+            localRecurringRules.map((r) => this._withUser(r)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localRecurringOccurrences.length) {
+          await this.supabase.upsert(
+            'recurring_occurrences',
+            localRecurringOccurrences.map((o) => this._withUser(o)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localMonthlyClosures.length) {
+          await this.supabase.upsert(
+            'monthly_closures',
+            localMonthlyClosures.map((c) => this._withUser(c)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localReminderPrefs.length) {
+          await this.supabase.upsert(
+            'reminder_preferences',
+            localReminderPrefs.map((rp) => this._withUser(rp)),
+            { onConflict: 'id' }
+          );
+        }
+        await this.storage.put('meta', { key: 'stage5_cloud_seeded', value: true });
+      }
     } else if (cloudPeriods.length > 0) {
       // Sincronizar desde la nube hacia el caché local
       await this.storage.clearStore('bill_payments');
@@ -2051,6 +2611,62 @@ export class FinanceRepository {
         await this.storage.put('meta', { key: 'stage3_cloud_seeded', value: true });
       }
 
+      if (!stage5SchemaMissing) {
+        const stage5SeededMeta = await this.storage.getByKey('meta', 'stage5_cloud_seeded');
+        const cloudStage5Empty =
+          cloudRecurringRules.length === 0 &&
+          cloudRecurringOccurrences.length === 0 &&
+          cloudMonthlyClosures.length === 0 &&
+          cloudReminderPrefs.length === 0;
+        const localHasStage5 =
+          localRecurringRules.length > 0 ||
+          localRecurringOccurrences.length > 0 ||
+          localMonthlyClosures.length > 0 ||
+          localReminderPrefs.length > 0;
+
+        if (cloudStage5Empty && localHasStage5 && !stage5SeededMeta?.value) {
+          if (localRecurringRules.length) {
+            await this.supabase.upsert(
+              'recurring_rules',
+              localRecurringRules.map((r) => this._withUser(r)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localRecurringOccurrences.length) {
+            await this.supabase.upsert(
+              'recurring_occurrences',
+              localRecurringOccurrences.map((o) => this._withUser(o)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localMonthlyClosures.length) {
+            await this.supabase.upsert(
+              'monthly_closures',
+              localMonthlyClosures.map((c) => this._withUser(c)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localReminderPrefs.length) {
+            await this.supabase.upsert(
+              'reminder_preferences',
+              localReminderPrefs.map((rp) => this._withUser(rp)),
+              { onConflict: 'id' }
+            );
+          }
+        } else {
+          await this.storage.clearStore('recurring_occurrences');
+          await this.storage.clearStore('recurring_rules');
+          await this.storage.clearStore('monthly_closures');
+          await this.storage.clearStore('reminder_preferences');
+
+          await this.storage.putMany('recurring_rules', cloudRecurringRules);
+          await this.storage.putMany('recurring_occurrences', cloudRecurringOccurrences);
+          await this.storage.putMany('monthly_closures', cloudMonthlyClosures);
+          await this.storage.putMany('reminder_preferences', cloudReminderPrefs);
+        }
+        await this.storage.put('meta', { key: 'stage5_cloud_seeded', value: true });
+      }
+
       const activeMeta = await this.storage.getByKey('meta', 'active_period_id');
       if (!cloudPeriods.some((p) => p.id === activeMeta?.value)) {
         await this.storage.put('meta', { key: 'active_period_id', value: cloudPeriods[0].id });
@@ -2063,6 +2679,9 @@ export class FinanceRepository {
     }
     if (stage3SchemaMissing) {
       missingErrors.push('Falta ejecutar supabase/stage3_planning_modules.sql');
+    }
+    if (stage5SchemaMissing) {
+      missingErrors.push('Falta ejecutar supabase/stage5_automation.sql');
     }
 
     this._lastSyncAt = nowISO();
@@ -2084,6 +2703,10 @@ export class FinanceRepository {
       debtPayments,
       savingsGoals,
       savingsMovements,
+      recurringRules,
+      recurringOccurrences,
+      monthlyClosures,
+      reminderPreferences,
     ] = await Promise.all([
       this.storage.getAll('financial_periods'),
       this.storage.getAll('bill_templates'),
@@ -2096,11 +2719,15 @@ export class FinanceRepository {
       this.storage.getAll('debt_payments'),
       this.storage.getAll('savings_goals'),
       this.storage.getAll('savings_movements'),
+      this.storage.getAll('recurring_rules'),
+      this.storage.getAll('recurring_occurrences'),
+      this.storage.getAll('monthly_closures'),
+      this.storage.getAll('reminder_preferences'),
     ]);
     return JSON.stringify(
       {
         app: 'mi-control-financiero',
-        stage: 3,
+        stage: 5,
         exported_at: nowISO(),
         financial_periods: periods,
         bill_templates: templates,
@@ -2113,6 +2740,10 @@ export class FinanceRepository {
         debt_payments: debtPayments,
         savings_goals: savingsGoals,
         savings_movements: savingsMovements,
+        recurring_rules: recurringRules,
+        recurring_occurrences: recurringOccurrences,
+        monthly_closures: monthlyClosures,
+        reminder_preferences: reminderPreferences,
       },
       null,
       2

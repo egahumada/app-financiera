@@ -441,3 +441,173 @@ export function buildReportXLSX(report) {
     ...sheetFiles,
   ]);
 }
+
+
+export function buildClosureCSV(closure) {
+  const s = closure?.snapshot || closure;
+  const lines = [];
+  lines.push(csvRow(['Mi Control Financiero — Cierre Mensual', s.label || s.monthKey]));
+  lines.push(csvRow(['Generado', formatDateCL(s.generatedAt || closure.closed_at)]));
+  lines.push('');
+
+  lines.push(csvRow(['RESUMEN DE CIERRE (CLP)']));
+  lines.push(csvRow(['Concepto', 'Monto CLP']));
+  lines.push(csvRow(['Total ingresos', s.totalIncome]));
+  lines.push(csvRow(['Gastos diarios', s.totalDailyExpenses]));
+  lines.push(csvRow(['Cuentas del período', s.totalBillsCommitments]));
+  lines.push(csvRow(['Pagos de deudas', s.totalDebtPayments]));
+  lines.push(csvRow(['Total gastos y compromisos', s.totalExpensesAndCommitments]));
+  lines.push(csvRow(['Diferencia ingresos - gastos', s.incomeMinusExpenses]));
+  lines.push(csvRow(['Ahorro neto del período', s.netSavings]));
+  lines.push('');
+
+  lines.push(csvRow(['GASTOS POR CATEGORÍA']));
+  lines.push(csvRow(['Categoría', 'Cantidad', 'Monto CLP', 'Porcentaje %']));
+  for (const c of s.expenseByCategory || []) {
+    lines.push(csvRow([c.category, c.count, c.total, c.percentage]));
+  }
+  lines.push('');
+
+  lines.push(csvRow(['PRESUPUESTOS EXCEDIDOS']));
+  lines.push(csvRow(['Categoría', 'Presupuestado', 'Gastado', 'Exceso CLP', 'Uso %']));
+  for (const b of s.exceededBudgets || []) {
+    lines.push(csvRow([b.category, b.budgetAmount, b.spentAmount, b.excessAmount, b.usagePercentage]));
+  }
+  lines.push('');
+
+  lines.push(csvRow(['DEUDAS Y COMPROMISOS PENDIENTES']));
+  lines.push(csvRow(['Tipo', 'Detalle', 'Monto / Saldo CLP']));
+  for (const pb of s.pendingBills || []) {
+    lines.push(csvRow(['Cuenta pendiente', `${pb.name} (${formatDateCL(pb.dueDate)})`, pb.budgetedAmount]));
+  }
+  for (const pd of s.pendingDebts || []) {
+    lines.push(csvRow(['Deuda activa', `${pd.institution} - ${pd.description}`, pd.remainingBalance]));
+  }
+
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+
+export function buildClosureXLSX(closure) {
+  const s = closure?.snapshot || closure;
+  const sheets = [
+    {
+      name: 'Cierre',
+      rows: [
+        ['Concepto', 'Monto CLP', 'Período'],
+        ['Total ingresos', s.totalIncome, s.label],
+        ['Gastos diarios', s.totalDailyExpenses, s.label],
+        ['Cuentas del período', s.totalBillsCommitments, s.label],
+        ['Pagos de deudas', s.totalDebtPayments, s.label],
+        ['Total gastos y compromisos', s.totalExpensesAndCommitments, s.label],
+        ['Diferencia ingresos - gastos', s.incomeMinusExpenses, s.label],
+        ['Ahorro neto del período', s.netSavings, s.label],
+      ],
+    },
+    {
+      name: 'Categorias',
+      rows: [
+        ['Categoría', 'Cantidad', 'Monto CLP', 'Porcentaje %'],
+        ...(s.expenseByCategory || []).map((c) => [c.category, c.count, c.total, c.percentage]),
+      ],
+    },
+    {
+      name: 'Excedidos',
+      rows: [
+        ['Categoría', 'Presupuestado', 'Gastado', 'Exceso CLP', 'Uso %'],
+        ...(s.exceededBudgets || []).map((b) => [
+          b.category,
+          b.budgetAmount,
+          b.spentAmount,
+          b.excessAmount,
+          b.usagePercentage,
+        ]),
+      ],
+    },
+    {
+      name: 'Pendientes',
+      rows: [
+        ['Tipo', 'Detalle', 'Monto / Saldo CLP'],
+        ...(s.pendingBills || []).map((pb) => [
+          'Cuenta pendiente',
+          `${pb.name} (${formatDateCL(pb.dueDate)})`,
+          pb.budgetedAmount,
+        ]),
+        ...(s.pendingDebts || []).map((pd) => [
+          'Deuda activa',
+          `${pd.institution} - ${pd.description}`,
+          pd.remainingBalance,
+        ]),
+      ],
+    },
+  ];
+
+  const sheetFiles = sheets.map((sh, idx) => ({
+    name: `xl/worksheets/sheet${idx + 1}.xml`,
+    content: buildWorksheetXml(sh.rows),
+  }));
+
+  const contentTypesXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    sheets
+      .map(
+        (_, idx) =>
+          `<Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+      )
+      .join('') +
+    `</Types>`;
+
+  const rootRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+    `</Relationships>`;
+
+  const workbookXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<sheets>` +
+    sheets
+      .map(
+        (sh, idx) =>
+          `<sheet name="${escapeXml(sh.name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`
+      )
+      .join('') +
+    `</sheets>` +
+    `</workbook>`;
+
+  const workbookRelsXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    sheets
+      .map(
+        (_, idx) =>
+          `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`
+      )
+      .join('') +
+    `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    `</Relationships>`;
+
+  const stylesXml =
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>` +
+    `<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>` +
+    `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>` +
+    `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>` +
+    `<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>` +
+    `</styleSheet>`;
+
+  return buildZipStore([
+    { name: '[Content_Types].xml', content: contentTypesXml },
+    { name: '_rels/.rels', content: rootRelsXml },
+    { name: 'xl/workbook.xml', content: workbookXml },
+    { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
+    { name: 'xl/styles.xml', content: stylesXml },
+    ...sheetFiles,
+  ]);
+}

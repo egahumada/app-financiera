@@ -3,31 +3,51 @@ import { IndexedDBAdapter } from './data/indexeddb-adapter.js';
 import { FinanceRepository } from './data/repository.js';
 import { SupabaseClient } from './data/supabase-client.js';
 import {
+  addDaysISO,
   getCurrentMonthKey,
   getNextMonthKey,
   getPreviousMonthKey,
+  getTodayISO,
 } from './domain/dates.js';
-import { buildReportCSV, buildReportXLSX } from './domain/export.js';
+import {
+  buildClosureCSV,
+  buildClosureXLSX,
+  buildReportCSV,
+  buildReportXLSX,
+} from './domain/export.js';
 import {
   SAVINGS_MOVEMENT_TYPES,
   buildFinancialReport,
 } from './domain/finance.js';
 import {
+  closeModal,
   openAccountModal,
   openBillModal,
   openBudgetModal,
+  openConfirmOccurrenceModal,
   openDebtModal,
   openExpenseModal,
   openIncomeModal,
   openMonthModal,
+  openPatternSetupModal,
   openPayBillModal,
   openPayDebtModal,
+  openQuickMovementModal,
+  openRecurringRuleModal,
   openSavingsGoalModal,
   openSavingsMovementModal,
 } from './ui/modals.js';
+import { mountPatternGrid, verifyPattern } from './security/pattern-lock.js';
+import { SecurityManager } from './security/security-manager.js';
+import { characterAnimator } from './ui/character.js';
 import { showToast } from './ui/toast.js';
 import { renderAhorroView } from './ui/views/ahorro.js';
+import { renderAnalisisCompararView } from './ui/views/analisis-comparar.js';
+import { renderAnalisisGastosView } from './ui/views/analisis-gastos.js';
+import { renderAnalisisResumenView } from './ui/views/analisis-resumen.js';
+import { renderAnalisisSimuladorView } from './ui/views/analisis-simulador.js';
 import { renderCalendarioView } from './ui/views/calendario.js';
+import { renderCierresView } from './ui/views/cierres.js';
 import { renderCuentasView } from './ui/views/cuentas.js';
 import { renderDeudasView } from './ui/views/deudas.js';
 import { renderGastosView } from './ui/views/gastos.js';
@@ -35,14 +55,30 @@ import { renderHistorialView } from './ui/views/historial.js';
 import { renderInformesView } from './ui/views/informes.js';
 import { renderIngresosView } from './ui/views/ingresos.js';
 import { renderInicioView } from './ui/views/inicio.js';
+import { renderLockScreen } from './ui/views/lock-screen.js';
 import { renderPresupuestoView } from './ui/views/presupuesto.js';
 import { renderProyeccionView } from './ui/views/proyeccion.js';
+import { renderRecordatoriosView } from './ui/views/recordatorios.js';
+import { renderRecurrentesView } from './ui/views/recurrentes.js';
+import { renderSeguridadView } from './ui/views/seguridad.js';
 
 const initialMonthKey = getCurrentMonthKey();
 
 const uiState = {
   tab: 'inicio',
   planTab: 'deudas',
+  analysisTab: 'resumen',
+  analysisPeriodId: null,
+  expenseAnalysisPeriodId: 'all',
+  expenseAnalysisCategory: 'all',
+  simulatorScenario: {
+    expenseReductionAmount: 0,
+    extraMonthlySavings: 0,
+    debtPrepaymentAmount: 0,
+    incomeChangeAmount: 0,
+  },
+  comparePeriodAId: null,
+  comparePeriodBId: null,
   billFilter: 'all',
   expenseCategoryFilter: 'all',
   debtFilter: 'active',
@@ -51,6 +87,8 @@ const uiState = {
   calendarMonthKey: initialMonthKey,
   calendarSelectedDate: null,
   calendarFilter: 'all',
+  calendarViewMode: 'month',
+  selectedClosureMonthKey: null,
   projectionMonthKey: initialMonthKey,
   projectionCarryOver: true,
   projectionIncludeBudgets: true,
@@ -65,8 +103,27 @@ const uiState = {
     query: '',
   },
   expandedHistoryPeriodId: null,
+  securityStatus: null,
   state: null,
 };
+
+let deferredInstallPrompt = null;
+
+function getPwaStatus() {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isStandalone =
+    (typeof window !== 'undefined' &&
+      window.matchMedia?.('(display-mode: standalone)')?.matches) ||
+    Boolean(typeof navigator !== 'undefined' && navigator.standalone);
+  return {
+    isIOS,
+    isAndroid,
+    isStandalone,
+    canPromptInstall: Boolean(deferredInstallPrompt),
+  };
+}
 
 const config = getSupabaseConfig();
 const supabase = new SupabaseClient({
@@ -78,10 +135,25 @@ supabase.restoreSession();
 const storage = new IndexedDBAdapter();
 const repo = new FinanceRepository({ storage, supabase });
 
+const lockUI = {
+  showRecoveryForm: false,
+  errorMessage: '',
+  unmountPattern: null,
+  cooldownTimerId: null,
+};
+
+const security = new SecurityManager({
+  supabase,
+  onLockChange: () => {
+    renderSecurityGate();
+  },
+});
+
 // Exponer solo para diagnóstico/pruebas automatizadas en entorno controlado
 if (typeof window !== 'undefined') {
   window.__MCF_APP__ = {
     repo,
+    security,
     getState: () => uiState.state,
   };
 }
@@ -106,7 +178,7 @@ function updateHeader() {
 
 function updateNav() {
   const effectiveTab =
-    ['deudas', 'ahorro', 'calendario', 'proyeccion', 'informes'].includes(uiState.tab)
+    ['deudas', 'ahorro', 'recurrentes', 'calendario', 'proyeccion', 'cierres', 'informes'].includes(uiState.tab)
       ? 'planificacion'
       : uiState.tab;
 
@@ -119,6 +191,138 @@ function updateNav() {
       btn.removeAttribute('aria-current');
     }
   });
+
+  const secBtn = document.getElementById('security-header-btn');
+  if (secBtn) {
+    secBtn.classList.toggle('is-active', uiState.tab === 'seguridad');
+  }
+}
+
+async function renderSecurityGate() {
+  if (lockUI.unmountPattern) {
+    lockUI.unmountPattern();
+    lockUI.unmountPattern = null;
+  }
+  if (lockUI.cooldownTimerId) {
+    clearTimeout(lockUI.cooldownTimerId);
+    lockUI.cooldownTimerId = null;
+  }
+
+  const gate = document.getElementById('security-gate');
+  const appShell = document.getElementById('app');
+  const quickFab = document.getElementById('quick-add-fab');
+  const main = document.getElementById('app-main');
+  if (!gate) return;
+
+  if (!security.isLocked) {
+    lockUI.showRecoveryForm = false;
+    lockUI.errorMessage = '';
+    gate.hidden = true;
+    gate.innerHTML = '';
+    if (appShell) appShell.hidden = false;
+    if (quickFab) quickFab.hidden = false;
+    if (uiState.state && main && !main.innerHTML.trim()) {
+      renderActiveView();
+    }
+    return;
+  }
+
+  // Ocultar y limpiar DOM financiero mientras la app está bloqueada
+  closeModal();
+  if (main) main.innerHTML = '';
+  if (appShell) appShell.hidden = true;
+  if (quickFab) quickFab.hidden = true;
+  gate.hidden = false;
+
+  const securityStatus = await security.getStatus();
+  uiState.securityStatus = securityStatus;
+
+  if (!security.isLocked) return;
+
+  gate.innerHTML = renderLockScreen({
+    securityStatus,
+    showRecoveryForm: lockUI.showRecoveryForm,
+    errorMessage: lockUI.errorMessage,
+  });
+
+  const patternEl = gate.querySelector('#unlock-pattern-grid');
+  const cooldownSecs = securityStatus.lockout?.remainingMs
+    ? Math.ceil(securityStatus.lockout.remainingMs / 1000)
+    : 0;
+
+  if (patternEl) {
+    lockUI.unmountPattern = mountPatternGrid(patternEl, {
+      disabled: cooldownSecs > 0,
+      onComplete: async (nodes) => {
+        const res = await security.unlockWithPattern(nodes);
+        if (res.valid) {
+          lockUI.errorMessage = '';
+          lockUI.showRecoveryForm = false;
+          uiState.securityStatus = await security.getStatus();
+          await renderSecurityGate();
+          if (uiState.state) renderActiveView();
+        } else {
+          lockUI.errorMessage = res.message || 'Patrón incorrecto.';
+          await renderSecurityGate();
+        }
+      },
+    });
+  }
+
+  gate.querySelector('[data-action="unlock-passkey"]')?.addEventListener('click', async () => {
+    try {
+      const res = await security.unlockWithPasskey();
+      if (res?.verified) {
+        lockUI.errorMessage = '';
+        lockUI.showRecoveryForm = false;
+        uiState.securityStatus = await security.getStatus();
+        await renderSecurityGate();
+        if (uiState.state) renderActiveView();
+      }
+    } catch (err) {
+      lockUI.errorMessage = err.message || 'No se pudo verificar Passkey.';
+      await renderSecurityGate();
+    }
+  });
+
+  gate.querySelector('[data-action="lock-show-recovery"]')?.addEventListener('click', () => {
+    lockUI.showRecoveryForm = true;
+    lockUI.errorMessage = '';
+    renderSecurityGate();
+  });
+
+  gate.querySelector('[data-action="lock-back-to-pattern"]')?.addEventListener('click', () => {
+    lockUI.showRecoveryForm = false;
+    lockUI.errorMessage = '';
+    renderSecurityGate();
+  });
+
+  gate.querySelector('#lock-supabase-form')?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const email = form.elements.email.value.trim();
+    const password = form.elements.password.value;
+    try {
+      await security.recoverAccessWithSupabase({ email, password, resetPattern: true });
+      lockUI.errorMessage = '';
+      lockUI.showRecoveryForm = false;
+      await repo.syncWithSupabase();
+      uiState.state = await repo.getState();
+      uiState.securityStatus = await security.getStatus();
+      await renderSecurityGate();
+      renderActiveView();
+      showToast('Acceso verificado con Supabase.', { type: 'success' });
+    } catch (err) {
+      lockUI.errorMessage = err.message || 'Credenciales inválidas en Supabase.';
+      await renderSecurityGate();
+    }
+  });
+
+  if (cooldownSecs > 0) {
+    lockUI.cooldownTimerId = setTimeout(() => {
+      if (security.isLocked) renderSecurityGate();
+    }, 1000);
+  }
 }
 
 function triggerBlobDownload(blob, filename) {
@@ -130,7 +334,7 @@ function triggerBlobDownload(blob, filename) {
   URL.revokeObjectURL(url);
 }
 
-function renderActiveView({ preserveSearchFocus = false } = {}) {
+function renderActiveView({ preserveSearchFocus = false, preserveFocusId = null } = {}) {
   const main = document.getElementById('app-main');
   if (!main || !uiState.state) return;
 
@@ -139,6 +343,7 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
     preserveSearchFocus && activeEl?.id === 'history-search' ? activeEl.selectionStart : null;
   const searchSelEnd =
     preserveSearchFocus && activeEl?.id === 'history-search' ? activeEl.selectionEnd : null;
+  const focusElId = preserveFocusId || null;
 
   updateHeader();
   updateNav();
@@ -161,6 +366,12 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
     savingsGoals,
     savingsMovements,
     savingsSummary,
+    recurringRules,
+    recurringOccurrences,
+    pendingOccurrencesCount,
+    monthlyClosures,
+    reminderPreferences,
+    smartReminders,
     movements,
     periodComparison,
     summary,
@@ -171,7 +382,7 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
   const activePlanView =
     uiState.tab === 'planificacion'
       ? uiState.planTab
-      : ['deudas', 'ahorro', 'calendario', 'proyeccion', 'informes'].includes(uiState.tab)
+      : ['deudas', 'ahorro', 'recurrentes', 'calendario', 'proyeccion', 'cierres', 'informes'].includes(uiState.tab)
       ? uiState.tab
       : null;
 
@@ -184,6 +395,7 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       periodComparison,
       debtSummary,
       savingsSummary,
+      pendingOccurrencesCount,
       cloudStatus,
     });
   } else if (uiState.tab === 'ingresos') {
@@ -236,11 +448,17 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       savingsSummary,
       expandedGoalId: uiState.expandedGoalId,
     });
+  } else if (activePlanView === 'recurrentes') {
+    main.innerHTML = renderRecurrentesView({
+      recurringRules,
+      recurringOccurrences,
+    });
   } else if (activePlanView === 'calendario') {
     main.innerHTML = renderCalendarioView({
       monthKey: uiState.calendarMonthKey,
       selectedDate: uiState.calendarSelectedDate,
       calendarFilter: uiState.calendarFilter,
+      calendarViewMode: uiState.calendarViewMode,
       periods,
       allIncomes,
       allBills,
@@ -250,12 +468,16 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       debtPayments,
       savingsMovements,
       savingsGoals,
+      recurringRules,
+      recurringOccurrences,
+      monthlyClosures,
     });
   } else if (activePlanView === 'proyeccion') {
     main.innerHTML = renderProyeccionView({
       targetMonthKey: uiState.projectionMonthKey,
       carryOverBalance: uiState.projectionCarryOver,
       includeBudgetRemaining: uiState.projectionIncludeBudgets,
+      activePeriod,
       periods,
       allIncomes,
       allBills,
@@ -265,6 +487,15 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       debts,
       debtPayments,
       savingsMovements,
+      recurringRules,
+      recurringOccurrences,
+    });
+  } else if (activePlanView === 'cierres') {
+    main.innerHTML = renderCierresView({
+      periods,
+      activePeriod,
+      monthlyClosures,
+      selectedClosureMonthKey: uiState.selectedClosureMonthKey,
     });
   } else if (activePlanView === 'informes') {
     main.innerHTML = renderInformesView({
@@ -280,12 +511,127 @@ function renderActiveView({ preserveSearchFocus = false } = {}) {
       savingsGoals,
       savingsMovements,
     });
+  } else if (uiState.tab === 'analisis') {
+    if (uiState.analysisTab === 'resumen') {
+      main.innerHTML = renderAnalisisResumenView({
+        selectedPeriodId: uiState.analysisPeriodId || activePeriod?.id,
+        periods,
+        allIncomes,
+        allExpenses,
+        allBills,
+        templates,
+        allBudgets,
+        debts,
+        debtPayments,
+        savingsGoals,
+        savingsMovements,
+        recurringOccurrences,
+        reminderPreferences,
+      });
+    } else if (uiState.analysisTab === 'gastos') {
+      main.innerHTML = renderAnalisisGastosView({
+        periods,
+        allExpenses,
+        allBills,
+        selectedPeriodId: uiState.expenseAnalysisPeriodId,
+        selectedCategory: uiState.expenseAnalysisCategory,
+      });
+    } else if (uiState.analysisTab === 'recordatorios') {
+      main.innerHTML = renderRecordatoriosView({
+        smartReminders,
+        reminderPreferences,
+      });
+    } else if (uiState.analysisTab === 'simulador') {
+      main.innerHTML = renderAnalisisSimuladorView({
+        targetMonthKey: activePeriod?.month_key || initialMonthKey,
+        scenario: uiState.simulatorScenario,
+        periods,
+        allIncomes,
+        allBills,
+        templates,
+        allExpenses,
+        allBudgets,
+        debts,
+        debtPayments,
+        savingsMovements,
+      });
+      if (focusElId) {
+        const el = document.getElementById(focusElId);
+        if (el) {
+          el.focus();
+        }
+      }
+    } else if (uiState.analysisTab === 'comparar') {
+      main.innerHTML = renderAnalisisCompararView({
+        periods,
+        periodAId: uiState.comparePeriodAId || activePeriod?.id,
+        periodBId: uiState.comparePeriodBId,
+        allIncomes,
+        allExpenses,
+        allBills,
+        debtPayments,
+        savingsMovements,
+      });
+    }
+  } else if (uiState.tab === 'seguridad') {
+    const secStatus = uiState.securityStatus || {
+      patternEnabled: security.hasLocalLockConfigured(),
+      passkeys: [],
+      biometricSupported: false,
+      biometricReason: 'Comprobando compatibilidad del dispositivo...',
+      inactivityMinutes: security.getSettings().inactivityMinutes,
+      authenticated: Boolean(supabase.getUser()),
+      userEmail: supabase.getUser()?.email || '',
+      sessionRemainingMs: supabase.getSessionRemainingMs?.() || 0,
+    };
+    main.innerHTML = renderSeguridadView({
+      securityStatus: secStatus,
+      cloudStatus,
+      pwaStatus: getPwaStatus(),
+    });
+  }
+}
+
+function maybeSendBrowserNotifications(state) {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (!state?.reminderPreferences?.browser_notifications) return;
+  if (Notification.permission !== 'granted') return;
+
+  const today = getTodayISO();
+  const storageKey = `mcf_notified_${today}`;
+  let sentSet = new Set();
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (raw) sentSet = new Set(JSON.parse(raw));
+  } catch {
+    sentSet = new Set();
+  }
+
+  let updated = false;
+  for (const r of state.smartReminders || []) {
+    if (sentSet.has(r.key)) continue;
+    try {
+      new Notification(r.title, { body: r.message });
+      sentSet.add(r.key);
+      updated = true;
+    } catch {
+      // Ignorar restricciones de entorno
+    }
+  }
+
+  if (updated) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...sentSet]));
+    } catch {
+      // Ignorar si almacenamiento restringido
+    }
   }
 }
 
 async function refreshAndRender() {
   uiState.state = await repo.getState();
   renderActiveView();
+  maybeSendBrowserNotifications(uiState.state);
 }
 
 async function handleAction(target) {
@@ -304,6 +650,37 @@ async function handleAction(target) {
     if (action === 'go-plan-tab') {
       uiState.tab = 'planificacion';
       uiState.planTab = target.dataset.planTab || 'deudas';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'go-analysis-tab') {
+      uiState.tab = 'analisis';
+      uiState.analysisTab = target.dataset.analysisTab || 'resumen';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'reset-simulator') {
+      uiState.simulatorScenario = {
+        expenseReductionAmount: 0,
+        extraMonthlySavings: 0,
+        debtPrepaymentAmount: 0,
+        incomeChangeAmount: 0,
+      };
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'apply-sim-preset') {
+      const preset = target.dataset.preset;
+      if (preset === 'cut-expenses') {
+        uiState.simulatorScenario.expenseReductionAmount = 50000;
+      } else if (preset === 'boost-income') {
+        uiState.simulatorScenario.incomeChangeAmount = 150000;
+      } else if (preset === 'prepay-debt') {
+        uiState.simulatorScenario.debtPrepaymentAmount = 200000;
+      }
       renderActiveView();
       return;
     }
@@ -544,6 +921,168 @@ async function handleAction(target) {
       return;
     }
 
+    if (action === 'set-calendar-view') {
+      uiState.calendarViewMode = target.dataset.view || 'month';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'calendar-prev-day' || action === 'calendar-next-day') {
+      const current = target.dataset.date || getTodayISO();
+      const next = addDaysISO(current, action === 'calendar-next-day' ? 1 : -1);
+      uiState.calendarSelectedDate = next;
+      uiState.calendarMonthKey = next.slice(0, 7);
+      renderActiveView();
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // ETAPA 5: REGISTRO RÁPIDO, RECURRENTES Y CIERRES MENSUALES
+    // ------------------------------------------------------------------------
+    if (action === 'open-quick-add') {
+      openQuickMovementModal({
+        allExpenses: uiState.state.allExpenses,
+        allIncomes: uiState.state.allIncomes,
+        checkDuplicate: (candidate) => repo.checkDuplicateMovement(candidate),
+        onSubmit: async (payload) => {
+          if (payload.movementType === 'income') {
+            const p = await repo._resolvePeriodForDate(payload.date, activePeriod?.id);
+            await repo.addIncome({
+              periodId: p.id,
+              concept: payload.category,
+              amount: payload.amount,
+              incomeDate: payload.date,
+              description: payload.rawDescription
+                ? `${payload.rawDescription} (${payload.associatedAccount})`
+                : payload.associatedAccount,
+            });
+            showToast('Ingreso registrado rápidamente.', { type: 'success' });
+          } else {
+            await repo.addExpense({
+              expenseDate: payload.date,
+              description: payload.description,
+              category: payload.category,
+              amount: payload.amount,
+              paymentMethod: payload.paymentMethod,
+            });
+            showToast('Gasto registrado rápidamente.', { type: 'success' });
+          }
+          await refreshAndRender();
+        },
+      });
+      return;
+    }
+
+    if (action === 'open-add-recurring') {
+      openRecurringRuleModal({
+        onSubmit: async (payload) => {
+          await repo.addRecurringRule(payload);
+          await refreshAndRender();
+          showToast('Movimiento recurrente creado.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'edit-recurring-rule') {
+      const rule = uiState.state.recurringRules.find((r) => r.id === target.dataset.ruleId);
+      if (!rule) return;
+      openRecurringRuleModal({
+        rule,
+        onSubmit: async (payload) => {
+          await repo.updateRecurringRule(rule.id, payload);
+          await refreshAndRender();
+          showToast('Regla recurrente actualizada.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'toggle-recurring-rule') {
+      const rule = uiState.state.recurringRules.find((r) => r.id === target.dataset.ruleId);
+      if (!rule) return;
+      await repo.updateRecurringRule(rule.id, { isActive: !rule.is_active });
+      await refreshAndRender();
+      showToast(rule.is_active ? 'Regla pausada.' : 'Regla activada.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'delete-recurring-rule') {
+      const rule = uiState.state.recurringRules.find((r) => r.id === target.dataset.ruleId);
+      if (!rule) return;
+      if (!confirm(`¿Eliminar el movimiento recurrente "${rule.description}"?`)) return;
+      await repo.deleteRecurringRule(rule.id);
+      await refreshAndRender();
+      showToast('Movimiento recurrente eliminado.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'confirm-occurrence') {
+      const occ = uiState.state.recurringOccurrences.find(
+        (o) => o.id === target.dataset.occurrenceId
+      );
+      if (!occ) return;
+      openConfirmOccurrenceModal({
+        occurrence: occ,
+        onSubmit: async (payload) => {
+          await repo.confirmRecurringOccurrence(occ.id, payload);
+          await refreshAndRender();
+          showToast('Movimiento recurrente confirmado y registrado.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'skip-occurrence') {
+      const occId = target.dataset.occurrenceId;
+      if (!occId) return;
+      await repo.skipRecurringOccurrence(occId);
+      await refreshAndRender();
+      showToast('Ocurrencia omitida para este período.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'generate-closure') {
+      const mk = target.dataset.monthKey || activePeriod?.month_key;
+      const period = periods.find((p) => p.month_key === mk) || activePeriod;
+      if (!period) return;
+      await repo.generateMonthlyClosure(period.id, { isAutoGenerated: false });
+      uiState.selectedClosureMonthKey = period.month_key;
+      await refreshAndRender();
+      showToast(`Cierre mensual de ${period.label} generado.`, { type: 'success' });
+      return;
+    }
+
+    if (action === 'select-closure-month') {
+      uiState.selectedClosureMonthKey = target.dataset.monthKey;
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'export-closure-csv' || action === 'export-closure-xlsx') {
+      const mk = target.dataset.monthKey;
+      const closure = uiState.state.monthlyClosures.find((c) => c.month_key === mk);
+      if (!closure) return;
+      if (action === 'export-closure-csv') {
+        const csv = buildClosureCSV(closure);
+        triggerBlobDownload(
+          new Blob([csv], { type: 'text/csv;charset=utf-8;' }),
+          `cierre-mensual-${closure.month_key}.csv`
+        );
+        showToast('Cierre exportado a CSV.', { type: 'success' });
+      } else {
+        const xlsx = buildClosureXLSX(closure);
+        triggerBlobDownload(
+          new Blob([xlsx], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          }),
+          `cierre-mensual-${closure.month_key}.xlsx`
+        );
+        showToast('Cierre exportado a Excel (.xlsx).', { type: 'success' });
+      }
+      return;
+    }
+
     if (action === 'projection-prev-month') {
       uiState.projectionMonthKey = getPreviousMonthKey(uiState.projectionMonthKey);
       renderActiveView();
@@ -601,6 +1140,7 @@ async function handleAction(target) {
     if (action === 'open-add-expense') {
       openExpenseModal({
         activePeriod,
+        checkDuplicate: (candidate) => repo.checkDuplicateMovement(candidate),
         onSubmit: async (payload) => {
           await repo.addExpense(payload);
           await refreshAndRender();
@@ -671,6 +1211,7 @@ async function handleAction(target) {
     if (action === 'open-add-income') {
       openIncomeModal({
         activePeriod,
+        checkDuplicate: (candidate) => repo.checkDuplicateMovement(candidate),
         onSubmit: async (payload) => {
           await repo.addIncome({ periodId: activePeriod.id, ...payload });
           await refreshAndRender();
@@ -882,6 +1423,91 @@ async function handleAction(target) {
           showToast('Respaldo JSON descargado.', { type: 'success' });
         },
       });
+      return;
+    }
+
+    if (action === 'open-seguridad') {
+      uiState.tab = 'seguridad';
+      uiState.securityStatus = await security.getStatus();
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'setup-pattern' || action === 'change-pattern') {
+      openPatternSetupModal({
+        mode: action === 'change-pattern' ? 'change' : 'setup',
+        onVerifyCurrent: (nodes) => verifyPattern(nodes, security.storage),
+        onSaveNew: async (nodes) => {
+          await security.enableOrChangePattern(nodes);
+          uiState.securityStatus = await security.getStatus();
+          renderActiveView();
+          showToast('Patrón 3×3 guardado correctamente.', { type: 'success' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'disable-pattern') {
+      openPatternSetupModal({
+        mode: 'disable',
+        onVerifyCurrent: (nodes) => verifyPattern(nodes, security.storage),
+        onDisable: async () => {
+          security.disablePattern();
+          uiState.securityStatus = await security.getStatus();
+          renderActiveView();
+          showToast('Bloqueo por patrón desactivado.', { type: 'info' });
+        },
+      });
+      return;
+    }
+
+    if (action === 'register-passkey') {
+      const label =
+        window.prompt('Nombre para este dispositivo (ej. Mi iPhone / Android / Windows):', 'Este dispositivo') ||
+        'Este dispositivo';
+      await security.registerDevicePasskey(label.trim());
+      uiState.securityStatus = await security.getStatus();
+      renderActiveView();
+      showToast('Passkey registrada en este dispositivo.', { type: 'success' });
+      return;
+    }
+
+    if (action === 'delete-passkey') {
+      const credId = target.dataset.passkeyId;
+      if (!credId) return;
+      if (!confirm('¿Eliminar esta Passkey registrada en este dispositivo?')) return;
+      security.deleteDevicePasskey(credId);
+      uiState.securityStatus = await security.getStatus();
+      renderActiveView();
+      showToast('Passkey eliminada.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'lock-now') {
+      security.lock('manual');
+      return;
+    }
+
+    if (action === 'security-sign-out') {
+      await supabase.signOut();
+      await refreshAndRender();
+      uiState.securityStatus = await security.getStatus();
+      renderActiveView();
+      showToast('Sesión cerrada. Sigues operando en modo local.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'install-pwa') {
+      if (!deferredInstallPrompt) {
+        showToast('Usa el menú de tu navegador para agregar esta app a la pantalla de inicio.', {
+          type: 'info',
+        });
+        return;
+      }
+      await deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      renderActiveView();
     }
   } catch (err) {
     console.error(err);
@@ -907,6 +1533,17 @@ function bindEvents() {
     handleAction(dummy);
   });
 
+  document.getElementById('security-header-btn')?.addEventListener('click', async () => {
+    uiState.tab = 'seguridad';
+    uiState.securityStatus = await security.getStatus();
+    renderActiveView();
+  });
+
+  document.getElementById('quick-add-fab')?.addEventListener('click', () => {
+    const dummy = { dataset: { action: 'open-quick-add' } };
+    handleAction(dummy);
+  });
+
   const appMain = document.getElementById('app-main');
   appMain?.addEventListener('click', (event) => {
     const actionEl = event.target.closest('[data-action]');
@@ -919,6 +1556,14 @@ function bindEvents() {
     if (filterKey === 'query') {
       uiState.historyFilters.query = event.target.value;
       renderActiveView({ preserveSearchFocus: true });
+      return;
+    }
+
+    const simField = event.target?.dataset?.simulatorInput;
+    if (simField) {
+      const raw = Number(event.target.value);
+      uiState.simulatorScenario[simField] = Number.isFinite(raw) ? raw : 0;
+      renderActiveView({ preserveFocusId: event.target.id });
     }
   });
 
@@ -926,6 +1571,37 @@ function bindEvents() {
     const filterKey = event.target?.dataset?.historyFilter;
     if (filterKey && filterKey !== 'query') {
       uiState.historyFilters[filterKey] = event.target.value;
+      renderActiveView();
+      return;
+    }
+
+    const analysisCtrl = event.target?.dataset?.analysisControl;
+    if (analysisCtrl === 'periodId') {
+      uiState.analysisPeriodId = event.target.value;
+      renderActiveView();
+      return;
+    }
+
+    const expFilter = event.target?.dataset?.expenseAnalysisFilter;
+    if (expFilter === 'periodId') {
+      uiState.expenseAnalysisPeriodId = event.target.value;
+      renderActiveView();
+      return;
+    }
+    if (expFilter === 'category') {
+      uiState.expenseAnalysisCategory = event.target.value;
+      renderActiveView();
+      return;
+    }
+
+    const cmpField = event.target?.dataset?.compareSelect;
+    if (cmpField === 'periodAId') {
+      uiState.comparePeriodAId = event.target.value;
+      renderActiveView();
+      return;
+    }
+    if (cmpField === 'periodBId') {
+      uiState.comparePeriodBId = event.target.value;
       renderActiveView();
       return;
     }
@@ -961,20 +1637,115 @@ function bindEvents() {
     if (reportFilter === 'year' && event.target.value) {
       uiState.reportYear = Number(event.target.value);
       renderActiveView();
+      return;
+    }
+
+    const closureCtrl = event.target?.dataset?.closureControl;
+    if (closureCtrl === 'monthKey') {
+      uiState.selectedClosureMonthKey = event.target.value;
+      renderActiveView();
+      return;
+    }
+
+    const remPref = event.target?.dataset?.reminderPref;
+    if (remPref) {
+      const checked = Boolean(event.target.checked);
+      if (remPref === 'browser_notifications' && checked && typeof Notification !== 'undefined') {
+        Notification.requestPermission().then(async (perm) => {
+          await repo.saveReminderPreferences({
+            browser_notifications: perm === 'granted',
+          });
+          await refreshAndRender();
+          if (perm !== 'granted') {
+            showToast('Permiso no concedido; las alertas seguirán visibles dentro de la app.', {
+              type: 'info',
+            });
+          }
+        });
+        return;
+      }
+      repo.saveReminderPreferences({ [remPref]: checked }).then(() => refreshAndRender());
+      return;
+    }
+
+    const secCtrl = event.target?.dataset?.securityControl;
+    if (secCtrl === 'inactivityMinutes') {
+      security.setInactivityMinutes(Number(event.target.value));
+      security.getStatus().then((status) => {
+        uiState.securityStatus = status;
+        renderActiveView();
+        showToast(`Bloqueo automático configurado en ${status.inactivityMinutes} minutos.`, {
+          type: 'success',
+        });
+      });
     }
   });
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeinstallprompt', (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      if (uiState.tab === 'seguridad') renderActiveView();
+    });
+
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      if (uiState.tab === 'seguridad') renderActiveView();
+      showToast('Mi Control Financiero instalada como aplicación.', { type: 'success' });
+    });
+
+    const syncKeyboardState = () => {
+      const vv = window.visualViewport;
+      if (!vv) return;
+      const keyboardVisible = window.innerHeight - vv.height > 150;
+      document.body.classList.toggle('is-keyboard-open', keyboardVisible);
+    };
+
+    window.visualViewport?.addEventListener('resize', syncKeyboardState);
+    document.addEventListener('focusin', (event) => {
+      const target = event.target;
+      if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) {
+        const insideSheet = target.closest('.modal-sheet, .lock-card');
+        if (insideSheet) {
+          setTimeout(() => {
+            target.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+          }, 180);
+        }
+      }
+    });
+    document.addEventListener('focusout', () => {
+      setTimeout(() => {
+        const activeTag = document.activeElement?.tagName || '';
+        if (!/^(INPUT|SELECT|TEXTAREA)$/.test(activeTag)) {
+          document.body.classList.remove('is-keyboard-open');
+        }
+      }, 120);
+    });
+  }
 }
 
 async function bootstrap() {
+  characterAnimator.start();
+  security.evaluateInitialLock();
+  await renderSecurityGate();
+
   bindEvents();
   uiState.state = await repo.init({ seedSamplesOnFirstRun: true });
+  security.startMonitoring();
+  uiState.securityStatus = await security.getStatus();
+
   if (uiState.state?.activePeriod?.month_key) {
     uiState.calendarMonthKey = uiState.state.activePeriod.month_key;
     uiState.projectionMonthKey = uiState.state.activePeriod.month_key;
     uiState.reportMonthKey = uiState.state.activePeriod.month_key;
     uiState.reportYear = uiState.state.activePeriod.year;
   }
-  renderActiveView();
+
+  if (!security.isLocked) {
+    renderActiveView();
+  } else {
+    await renderSecurityGate();
+  }
 
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {

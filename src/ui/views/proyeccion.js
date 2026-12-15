@@ -1,4 +1,5 @@
 import { formatCLP } from '../../domain/currency.js';
+import { calculateAvailabilityHorizon } from '../../domain/automation.js';
 import { calculateFinancialProjection } from '../../domain/finance.js';
 import { escapeHtml } from '../utils.js';
 import { renderPlanSubnav } from './plan-nav.js';
@@ -7,6 +8,7 @@ export function renderProyeccionView({
   targetMonthKey,
   carryOverBalance = true,
   includeBudgetRemaining = true,
+  activePeriod = null,
   periods,
   allIncomes,
   allBills,
@@ -16,7 +18,23 @@ export function renderProyeccionView({
   debts,
   debtPayments,
   savingsMovements,
+  recurringRules = [],
+  recurringOccurrences = [],
 }) {
+  const availability = calculateAvailabilityHorizon({
+    activePeriod,
+    periods,
+    allIncomes,
+    allExpenses,
+    allBills,
+    billTemplates: templates,
+    debts,
+    debtPayments,
+    savingsMovements,
+    recurringRules,
+    recurringOccurrences,
+  });
+
   const projection = calculateFinancialProjection({
     targetMonthKey,
     periods,
@@ -185,6 +203,51 @@ export function renderProyeccionView({
                 <strong>${formatCLP(sel.projectedClosingBalance)}</strong>
               </td>
             </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" data-testid="availability-horizon-card">
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Disponibilidad a 30, 60 y 90 días</h2>
+          <p class="section-subtitle">Saldo real actual separado de ingresos y gastos previstos (incluye recurrentes)</p>
+        </div>
+      </div>
+
+      <div class="history-stat" style="margin-top: 10px;">
+        <span>Saldo real confirmado hoy (${escapeHtml(availability.periodLabel)})</span>
+        <strong class="tabular" style="font-size: 1.08rem; color: ${availability.realBalance < 0 ? 'var(--danger)' : 'var(--success)'};" data-testid="availability-real-balance">
+          ${formatCLP(availability.realBalance)}
+        </strong>
+      </div>
+
+      <div style="margin-top: 10px; overflow-x: auto;">
+        <table class="detail-table">
+          <thead>
+            <tr>
+              <th>Horizonte</th>
+              <th class="num">Ing. previstos</th>
+              <th class="num">Gastos prev.</th>
+              <th class="num">Proyectado</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${availability.horizons
+              .map(
+                (h) => `
+              <tr data-horizon-days="${h.days}">
+                <td><strong>${h.days} días</strong></td>
+                <td class="num tabular" style="color: var(--success);">+${formatCLP(h.expectedIncome, { showSuffix: false })}</td>
+                <td class="num tabular" style="color: var(--warning);">-${formatCLP(h.expectedExpenses, { showSuffix: false })}</td>
+                <td class="num tabular" style="color: ${h.isDeficit ? 'var(--danger)' : 'var(--success)'};">
+                  <strong>${formatCLP(h.projectedBalance, { showSuffix: false })}</strong>
+                </td>
+              </tr>
+            `
+              )
+              .join('')}
           </tbody>
         </table>
       </div>

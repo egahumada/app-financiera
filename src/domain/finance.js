@@ -2,11 +2,15 @@
 // Prioridad absoluta: exactitud matemática, sin doble descuento, ingresos independientes por mes.
 
 import {
+  addDaysISO,
+  addMonthsClampedISO,
   addMonthsToMonthKey,
+  addYearsClampedISO,
   buildDueDateForMonth,
   formatMonthLabel,
   getCurrentMonthKey,
   getDaysInMonth,
+  getLastDayOfMonthISO,
   getMonthRange,
   getMonthWeekdayOffset,
   getTodayISO,
@@ -1086,6 +1090,18 @@ function getDebtEventsForMonth({
   return events;
 }
 
+function advanceRuleDateForCalendar(rule, dateISO) {
+  const anchorDay =
+    rule.anchor_day || Number.parseInt(String(rule.start_date || dateISO).slice(8, 10), 10) || 1;
+  if (rule.frequency === 'weekly') return addDaysISO(dateISO, 7);
+  if (rule.frequency === 'biweekly') return addDaysISO(dateISO, 14);
+  if (rule.frequency === 'annual') return addYearsClampedISO(dateISO, 1, anchorDay);
+  if (rule.frequency === 'custom') {
+    return addDaysISO(dateISO, Math.max(1, Math.round(Number(rule.custom_interval_days) || 30)));
+  }
+  return addMonthsClampedISO(dateISO, 1, anchorDay);
+}
+
 export function buildFinancialCalendar({
   monthKey = getCurrentMonthKey(),
   periods = [],
@@ -1097,6 +1113,9 @@ export function buildFinancialCalendar({
   debtPayments = [],
   savingsMovements = [],
   savingsGoals = [],
+  recurringRules = [],
+  recurringOccurrences = [],
+  monthlyClosures = [],
   referenceDate = getTodayISO(),
 } = {}) {
   const period = periods.find((p) => p.month_key === monthKey) || null;
@@ -1126,6 +1145,69 @@ export function buildFinancialCalendar({
     ...getBillEventsForMonth({ monthKey, period, bills, billTemplates, referenceDate }),
     ...getDebtEventsForMonth({ monthKey, debts, debtPayments, referenceDate })
   );
+
+  // Ocurrencias recurrentes pendientes en este mes + proyección futura de reglas recurrentes
+  const monthStartISO = `${monthKey}-01`;
+  const monthEndISO = getLastDayOfMonthISO(monthKey);
+  const existingOccKeys = new Set(
+    dedupeById(recurringOccurrences).map((o) => o.occurrence_key)
+  );
+
+  for (const occ of dedupeById(recurringOccurrences)) {
+    if (occ.status !== 'pending') continue;
+    if (!String(occ.scheduled_date || '').startsWith(`${monthKey}-`)) continue;
+    const isIncomeOcc = occ.movement_type === 'income';
+    events.push({
+      id: `occ-${occ.id}`,
+      sourceId: occ.id,
+      ruleId: occ.rule_id,
+      eventType: 'recurring_occurrence',
+      movementType: occ.movement_type,
+      typeLabel: isIncomeOcc ? 'Ingreso recurrente (pend.)' : 'Gasto recurrente (pend.)',
+      title: occ.description,
+      subtitle: `${occ.category} · ${occ.associated_account || 'Cuenta Corriente'}`,
+      date: occ.scheduled_date,
+      paidDate: null,
+      amount: Math.max(0, Math.round(Number(occ.amount) || 0)),
+      status: occ.scheduled_date < referenceDate && !isIncomeOcc ? 'overdue' : isIncomeOcc ? 'expected' : 'pending',
+      isPaid: false,
+      isEstimated: true,
+      canConfirm: true,
+      sign: isIncomeOcc ? 1 : -1,
+    });
+  }
+
+  for (const rule of dedupeById(recurringRules)) {
+    if (rule.is_active === false) continue;
+    let cursor = rule.next_run_date || rule.start_date;
+    let guard = 0;
+    while (cursor && cursor <= monthEndISO && guard < 120) {
+      if (rule.end_date && cursor > rule.end_date) break;
+      const occKey = `${rule.id}:${cursor}`;
+      if (cursor >= monthStartISO && !existingOccKeys.has(occKey)) {
+        const isIncomeRule = rule.movement_type === 'income';
+        events.push({
+          id: `rproj-${rule.id}-${cursor}`,
+          sourceId: rule.id,
+          ruleId: rule.id,
+          eventType: 'recurring_projected',
+          movementType: rule.movement_type,
+          typeLabel: isIncomeRule ? 'Ingreso previsto' : 'Gasto recurrente previsto',
+          title: rule.description,
+          subtitle: `${rule.category} · ${rule.associated_account || 'Cuenta Corriente'}`,
+          date: cursor,
+          paidDate: null,
+          amount: Math.max(0, Math.round(Number(rule.amount) || 0)),
+          status: isIncomeRule ? 'expected' : 'pending',
+          isPaid: false,
+          isEstimated: true,
+          sign: isIncomeRule ? 1 : -1,
+        });
+      }
+      cursor = advanceRuleDateForCalendar(rule, cursor);
+      guard += 1;
+    }
+  }
 
   for (const exp of dedupeById(expenses)) {
     if (!String(exp.expense_date || '').startsWith(`${monthKey}-`)) continue;
@@ -1168,6 +1250,25 @@ export function buildFinancialCalendar({
     });
   }
 
+  if (recurringRules.length > 0 || recurringOccurrences.length > 0 || monthlyClosures.length > 0 || monthKey === getCurrentMonthKey()) {
+    const closure = monthlyClosures.find((c) => c.month_key === monthKey) || null;
+    events.push({
+      id: `closure-${monthKey}`,
+      sourceId: closure?.id || monthKey,
+      eventType: 'monthly_closure',
+      typeLabel: 'Cierre mensual',
+      title: closure ? `Cierre ${formatMonthLabel(monthKey)} generado` : `Fecha de cierre ${formatMonthLabel(monthKey)}`,
+      subtitle: closure ? 'Resumen mensual guardado sin modificar históricos' : 'Fin de período mensual',
+      date: monthEndISO,
+      paidDate: closure ? monthEndISO : null,
+      amount: 0,
+      status: closure ? 'paid' : 'expected',
+      isPaid: Boolean(closure),
+      isEstimated: !closure,
+      sign: 0,
+    });
+  }
+
   events.sort(
     (a, b) =>
       String(a.date || '').localeCompare(String(b.date || '')) ||
@@ -1204,14 +1305,24 @@ export function buildFinancialCalendar({
   });
 
   const dueEvents = events.filter(
-    (e) => e.eventType === 'bill' || e.eventType === 'debt_due' || e.eventType === 'debt_payment'
+    (e) =>
+      e.eventType === 'bill' ||
+      e.eventType === 'debt_due' ||
+      e.eventType === 'debt_payment' ||
+      ((e.eventType === 'recurring_occurrence' || e.eventType === 'recurring_projected') &&
+        e.movementType === 'expense')
   );
   const upcomingDueItems = dueEvents
     .filter((e) => !e.isPaid)
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
   const totalExpectedIncome = events
-    .filter((e) => e.eventType === 'income')
+    .filter(
+      (e) =>
+        e.eventType === 'income' ||
+        ((e.eventType === 'recurring_occurrence' || e.eventType === 'recurring_projected') &&
+          e.movementType === 'income')
+    )
     .reduce((sum, e) => sum + e.amount, 0);
   const totalPaidCommitments = dueEvents
     .filter((e) => e.isPaid)

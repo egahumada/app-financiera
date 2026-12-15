@@ -1,6 +1,6 @@
-# Mi Control Financiero — Etapas 1, 2 y 3
+# Mi Control Financiero — Etapas 1 a 5
 
-Aplicación web progresiva (PWA) móvil-primaria optimizada para computador y iPhone, diseñada para el control y planificación financiera personal mensual en pesos chilenos (**CLP**).
+Aplicación web progresiva (PWA) móvil-primaria optimizada para computador y iPhone, diseñada para el control, planificación, análisis y automatización financiera personal mensual en pesos chilenos (**CLP**).
 
 ## Funcionalidades implementadas (Etapa 1)
 
@@ -46,25 +46,77 @@ Aplicación web progresiva (PWA) móvil-primaria optimizada para computador y iP
 - **Informes y Exportación** (`Planif. → Informes`):
   - Resumen mensual y anual seleccionable, comparación ingresos vs egresos, evolución de deudas, evolución del ahorro, distribución de gastos por categoría y exportación directa a **CSV** (UTF-8 BOM) y **Excel (`.xlsx`)** multihoja sin dependencias externas.
 
+## Funcionalidades implementadas (Etapa 4)
+
+- **Dashboard financiero avanzado** (`Análisis → Dashboard e Indicadores`):
+  - Evolución mensual de ingresos, egresos y ahorro con gráficos SVG nativos sin dependencias.
+  - Saldo disponible real, comparación directa frente al mes anterior y selector de períodos históricos.
+- **Análisis de gastos** (`Análisis → Análisis Gastos`):
+  - Categorías con mayor gasto y porcentajes, detección automática de aumentos significativos (`>= 20%` y `>= $10.000 CLP`) respecto del mes anterior, clasificación entre gastos habituales/recurrentes y puntuales/extraordinarios, con filtros por período y categoría.
+- **Alertas financieras deduplicadas**:
+  - Consolidación única (sin alertas duplicadas) de presupuestos (`>= 80%`, `100%`, superado), próximos vencimientos y atrasos de cuentas/deudas, déficit del período y meses con saldo proyectado negativo.
+- **Simulador financiero** (`Análisis → Simulador`):
+  - Simulación independiente en memoria (nunca altera los movimientos reales) para evaluar reducción de gastos, aumento del ahorro mensual, pago anticipado de deudas y cambios en ingresos sobre el saldo a 6 meses.
+- **Indicadores financieros**:
+  - Porcentaje de ahorro mensual, porcentaje de ingresos comprometidos, gastos fijos vs variables, capacidad de ahorro, saldo disponible después de compromisos y evolución del patrimonio neto (calculado únicamente cuando existen al menos 2 períodos y datos de ahorro o deudas).
+- **Comparación histórica** (`Análisis → Comparar Meses`):
+  - Comparación entre dos meses cualesquiera en CLP y porcentajes, desglose por categoría, detección de tendencias y gráfico histórico multi-mes.
+
+## Funcionalidades implementadas (Etapa 5)
+
+- **Movimientos recurrentes** (`Planif. → Recurrentes`):
+  - Reglas de ingresos y gastos con frecuencia semanal, quincenal, mensual, anual o personalizada, fecha de inicio/término, cuenta asociada y modo configurable (**requiere confirmación** por defecto o registro automático).
+  - Control de ocurrencias mediante clave única (`occurrence_key`) para evitar duplicaciones, permitiendo ajustar monto y fecha antes de confirmar u omitir.
+- **Calendario financiero ampliado** (`Planif. → Calendario`):
+  - Vistas **Mes**, **Semana** y **Día**, mostrando ingresos previstos, gastos recurrentes, vencimientos, cuotas y fecha de cierre mensual, con acción directa para confirmar o marcar como pagado/recibido.
+- **Recordatorios inteligentes** (`Análisis → Recordatorios`):
+  - Alertas configurables por tipo (vencimientos próximos/atrasados, presupuestos 80%/100%, saldo proyectado negativo y recurrentes pendientes) sin duplicados, con soporte de **notificaciones del navegador** y respaldo dentro de la app.
+- **Registro rápido + Detección de duplicados** (botón flotante `+ Rápido`):
+  - Disponible desde cualquier sección con monto destacado, categorías sugeridas según historial, selección de cuenta, confirmación previa y advertencia ante posibles duplicados (permitiendo continuar si son movimientos distintos).
+- **Cierre mensual automático** (`Planif. → Cierres`):
+  - Instantáneas reproducibles sin alterar históricos con ingresos, gastos, ahorro, categorías, presupuestos excedidos, deudas pendientes, comparación mensual y exportación a **CSV** / **Excel (`.xlsx`)**.
+- **Proyección de disponibilidad 30 / 60 / 90 días** (`Planif. → Proyección`):
+  - Separa claramente **Saldo real**, **Ingresos previstos**, **Gastos previstos** y **Saldo proyectado**.
+
+## Funcionalidades Etapa 6 (Identidad Visual, Personaje Virtual, Seguridad y Compatibilidad iPhone/Android)
+
+- **Identidad Anime 2D y Personaje Oficial** (`assets/character/`, `src/ui/character.js`):
+  - Tema oscuro moderno (`#090b16`) con acentos morado eléctrico, azul cian y naranja.
+  - Personaje oficial basado en `character_master.png` y `idle.png` (`1024×438`, 8 fotogramas de `128×438` sin deformación) en Inicio, Pantalla de Bloqueo y Seguridad, con soporte declarativo para `idle`, `greeting`, `thinking`, `celebrating`, `worried` y `sleeping`.
+- **Bloqueo local y Pantalla de Bienvenida** (`src/security/`, `src/ui/views/lock-screen.js`):
+  - Cuadrícula interactiva `3 × 3` cifrada localmente con **PBKDF2-SHA256** (`100.000` iteraciones + sal aleatoria de 16 bytes; nunca en texto plano ni enviada a Supabase) y espera progresiva ante fallos.
+  - Biometría y Passkeys reales vía WebAuthn de plataforma (Face ID, Touch ID, Windows Hello, Android) sin simulación cuando no está disponible.
+  - Bloqueo automático configurable (`5`, `10`, `15` predeterminado o `30` minutos) y bloqueo manual inmediato que oculta y vacía los datos financieros del DOM.
+  - Expiración máxima de sesión Supabase de **8 horas** desde el login; el desbloqueo local no extiende el límite y al cumplirse solicita reautenticación en Supabase.
+- **PWA y Compatibilidad iPhone / Android / Escritorio**:
+  - Íconos PNG dedicados (`180×180` Apple Touch Icon, `192×192`, `512×512` y maskable), `viewport-fit=cover`, manejo de áreas seguras (`env(safe-area-inset-*)`), inputs `>= 16px` en móviles para evitar zoom automático en Safari iOS y manejo de teclado virtual (`visualViewport`).
+
 ## Estructura del proyecto
 
-- `index.html`, `manifest.json`, `sw.js`, `_headers` — Shell PWA listo para despliegue estático (sin paso de build).
-- `src/domain/` — Formato CLP (`currency.js`), fechas `DD/MM/AAAA` (`dates.js`), lógica financiera centralizada (`finance.js`) y exportación CSV/XLSX (`export.js`).
-- `src/data/` — Persistencia IndexedDB (`indexeddb-adapter.js`), cliente Supabase (`supabase-client.js`) y repositorio (`repository.js`).
-- `src/ui/` — Vistas (`inicio.js`, `ingresos.js`, `gastos.js`, `cuentas.js`, `presupuesto.js`, `historial.js`, `deudas.js`, `ahorro.js`, `calendario.js`, `proyeccion.js`, `informes.js`) y modales (`modals.js`).
-- `supabase/schema.sql` — Tablas Etapa 1 (`profiles`, `financial_periods`, `incomes`, `bill_templates`, `bill_instances`, `bill_payments`) + RLS.
-- `supabase/stage2_expenses_budgets.sql` — Tablas Etapa 2 (`expenses`, `category_budgets`) + RLS por usuario.
-- `supabase/stage3_planning_modules.sql` — Tablas Etapa 3 (`debts`, `debt_payments`, `savings_goals`, `savings_movements`) + RLS por usuario.
-- `tests/` — Pruebas unitarias y E2E en Playwright (Chromium móvil/escritorio y WebKit iOS).
+- `index.html`, `manifest.json`, `sw.js`, `_headers` — Shell PWA listo para despliegue estático en Cloudflare Pages (sin paso de build).
+- `assets/character/` — Recursos gráficos oficiales del personaje (`character_master.png`, `idle.png`).
+- `icons/` — Íconos PWA SVG y PNG para Safari iOS (`icon-180.png`), Android (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`) y escritorio.
+- `src/domain/` — Formato CLP (`currency.js`), fechas con soporte bisiesto/UTC (`dates.js`), lógica financiera (`finance.js`), exportación CSV/XLSX (`export.js`), análisis Etapa 4 (`analytics.js`) y automatización Etapa 5 (`automation.js`).
+- `src/security/` — Patrón `3 × 3` PBKDF2-SHA256 (`pattern-lock.js`), Passkeys WebAuthn (`webauthn.js`) y gestor de inactividad/sesión (`security-manager.js`).
+- `src/data/` — Persistencia IndexedDB (`indexeddb-adapter.js`), cliente Supabase (`supabase-client.js`) con expiración máxima de 8 horas y repositorio (`repository.js`).
+- `src/ui/` — Animador del personaje (`character.js`), gráficos SVG (`charts.js`), vistas Etapas 1–6 y modales (`modals.js`).
+- `supabase/schema.sql` — Tablas Etapa 1 + RLS.
+- `supabase/stage2_expenses_budgets.sql` — Tablas Etapa 2 + RLS.
+- `supabase/stage3_planning_modules.sql` — Tablas Etapa 3 + RLS.
+- `supabase/stage5_automation.sql` — Tablas Etapa 5 (`recurring_rules`, `recurring_occurrences`, `monthly_closures`, `reminder_preferences`) + RLS.
+- `tests/` — Pruebas unitarias y E2E en Playwright (Chromium Android/Escritorio y WebKit iPhone).
 
-## Despliegue en Supabase y Cloudflare
+## Despliegue en Supabase y Cloudflare Pages
 
 1. **Supabase**:
-   - Ejecuta en orden en el **SQL Editor** de tu proyecto Supabase:
+   - No se requieren nuevas tablas para la Etapa 6 (el patrón 3×3 y las Passkeys permanecen estrictamente locales en el dispositivo).
+   - Ejecuta en orden en el **SQL Editor** de tu proyecto Supabase si aún no lo hiciste:
      1. `supabase/schema.sql` (Etapa 1)
      2. `supabase/stage2_expenses_budgets.sql` (Etapa 2)
      3. `supabase/stage3_planning_modules.sql` (Etapa 3)
+     4. `supabase/stage5_automation.sql` (Etapa 5)
+   - En **Supabase Auth → Authentication → Sessions**, puedes opcionalmente alinear *Time-box user sessions* a `8h` (`28800` segundos) en el servidor como refuerzo adicional a la validación cliente de 8 horas.
    - Configura la **Project URL** y la **clave pública (`anon` / `publishable`)** en `src/config.js` o desde el botón de cuenta dentro de la aplicación. Nunca expongas `service_role`.
 2. **Pruebas locales**:
-   - `npm run test:unit` — Ejecuta las 15 pruebas unitarias y de sincronización.
-   - `npm run test:e2e` — Ejecuta las suites E2E de Etapas 1, 2 y 3 en Chromium y WebKit.
+   - `npm run test:unit` — Ejecuta todas las pruebas unitarias y de sincronización (Etapas 1 a 6).
+   - `npm run test:e2e` — Ejecuta las suites E2E de Etapas 1 a 6 en Chromium (Android y Escritorio) y WebKit (iPhone).

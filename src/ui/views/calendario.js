@@ -1,5 +1,5 @@
 import { formatCLP } from '../../domain/currency.js';
-import { formatDateCL } from '../../domain/dates.js';
+import { formatDateCL, getTodayISO, getWeekDatesISO } from '../../domain/dates.js';
 import { buildFinancialCalendar } from '../../domain/finance.js';
 import { escapeHtml } from '../utils.js';
 import { renderPlanSubnav } from './plan-nav.js';
@@ -9,7 +9,7 @@ const WEEKDAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D'];
 const EVENT_STATUS_META = {
   paid: { label: 'Realizado', badgeClass: 'badge-paid' },
   confirmed: { label: 'Confirmado', badgeClass: 'badge-paid' },
-  expected: { label: 'Esperado', badgeClass: 'badge-primary' },
+  expected: { label: 'Previsto', badgeClass: 'badge-primary' },
   pending: { label: 'Pendiente', badgeClass: 'badge-pending' },
   overdue: { label: 'Vencido', badgeClass: 'badge-overdue' },
 };
@@ -18,6 +18,7 @@ export function renderCalendarioView({
   monthKey,
   selectedDate = null,
   calendarFilter = 'all',
+  calendarViewMode = 'month',
   periods,
   allIncomes,
   allBills,
@@ -27,6 +28,9 @@ export function renderCalendarioView({
   debtPayments,
   savingsMovements,
   savingsGoals,
+  recurringRules = [],
+  recurringOccurrences = [],
+  monthlyClosures = [],
 }) {
   const calendar = buildFinancialCalendar({
     monthKey,
@@ -39,21 +43,38 @@ export function renderCalendarioView({
     debtPayments,
     savingsMovements,
     savingsGoals,
+    recurringRules,
+    recurringOccurrences,
+    monthlyClosures,
   });
 
   const filterEvent = (ev) => {
-    if (calendarFilter === 'pending') return !ev.isPaid && ev.eventType !== 'income';
-    if (calendarFilter === 'paid') return ev.isPaid && ev.eventType !== 'income';
-    if (calendarFilter === 'income') return ev.eventType === 'income';
+    if (calendarFilter === 'pending') return !ev.isPaid && ev.eventType !== 'income' && ev.eventType !== 'monthly_closure';
+    if (calendarFilter === 'paid') return ev.isPaid && ev.eventType !== 'income' && ev.eventType !== 'monthly_closure';
+    if (calendarFilter === 'income') return ev.eventType === 'income' || ((ev.eventType === 'recurring_occurrence' || ev.eventType === 'recurring_projected') && ev.movementType === 'income');
     return true;
   };
 
   const filteredEvents = calendar.events.filter(filterEvent);
+  const todayISO = getTodayISO();
+  const defaultAnchorDate =
+    selectedDate && selectedDate.startsWith(`${monthKey}-`)
+      ? selectedDate
+      : todayISO.startsWith(`${monthKey}-`)
+      ? todayISO
+      : `${monthKey}-01`;
+
   const activeDayIso =
     selectedDate && selectedDate.startsWith(`${monthKey}-`) ? selectedDate : null;
   const selectedDayEvents = activeDayIso
     ? (calendar.daysMap[activeDayIso] || []).filter(filterEvent)
     : [];
+
+  const weekDates = getWeekDatesISO(defaultAnchorDate);
+  const weekEvents = weekDates.flatMap((d) =>
+    (calendar.daysMap[d] || []).filter(filterEvent)
+  );
+  const singleDayEvents = (calendar.daysMap[defaultAnchorDate] || []).filter(filterEvent);
 
   return `
     ${renderPlanSubnav('calendario')}
@@ -62,7 +83,7 @@ export function renderCalendarioView({
       <div class="section-header">
         <div>
           <h1 class="section-title">Calendario Financiero</h1>
-          <p class="section-subtitle">Vencimientos de cuentas, cuotas de deudas e ingresos del mes</p>
+          <p class="section-subtitle">Ingresos previstos, recurrentes, vencimientos, cuotas y cierre mensual</p>
         </div>
       </div>
 
@@ -78,9 +99,21 @@ export function renderCalendarioView({
         </button>
       </div>
 
+      <div class="filter-pills" style="margin-top: 10px;" role="tablist" aria-label="Modo de vista del calendario">
+        <button type="button" class="pill-btn ${calendarViewMode === 'month' ? 'is-active' : ''}" data-action="set-calendar-view" data-view="month" data-testid="calendar-view-month">
+          Mes
+        </button>
+        <button type="button" class="pill-btn ${calendarViewMode === 'week' ? 'is-active' : ''}" data-action="set-calendar-view" data-view="week" data-testid="calendar-view-week">
+          Semana
+        </button>
+        <button type="button" class="pill-btn ${calendarViewMode === 'day' ? 'is-active' : ''}" data-action="set-calendar-view" data-view="day" data-testid="calendar-view-day">
+          Día
+        </button>
+      </div>
+
       <div class="history-summary-grid" style="margin-top: 12px;">
         <div class="history-stat">
-          <span>Ingresos registrados</span>
+          <span>Ingresos previstos / reg.</span>
           <strong class="tabular" style="color: var(--success);">${formatCLP(calendar.totals.totalExpectedIncome)}</strong>
         </div>
         <div class="history-stat">
@@ -119,45 +152,96 @@ export function renderCalendarioView({
         : ''
     }
 
-    <section class="card">
-      <div class="calendar-grid-head">
-        ${WEEKDAYS.map((w) => `<div>${w}</div>`).join('')}
-      </div>
-      <div class="calendar-grid" data-testid="calendar-grid">
-        ${Array.from({ length: calendar.leadingEmptyDays }, () => `<div class="calendar-cell is-empty"></div>`).join('')}
-        ${calendar.days
-          .map((d) => {
-            const isSelected = activeDayIso === d.date;
-            return `
-              <button
-                type="button"
-                class="calendar-cell ${d.isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''} ${d.hasOverdue ? 'has-overdue' : d.hasPending ? 'has-pending' : ''}"
-                data-action="select-calendar-day"
-                data-date="${d.date}"
-              >
-                <span class="calendar-day-num tabular">${d.day}</span>
-                <span class="calendar-dots" aria-hidden="true">
-                  ${d.hasIncome ? '<span class="cal-dot is-income"></span>' : ''}
-                  ${d.hasOverdue ? '<span class="cal-dot is-overdue"></span>' : ''}
-                  ${d.hasPending ? '<span class="cal-dot is-pending"></span>' : ''}
-                  ${d.hasPaid ? '<span class="cal-dot is-paid"></span>' : ''}
-                </span>
-              </button>
-            `;
-          })
-          .join('')}
-      </div>
+    ${
+      calendarViewMode === 'month'
+        ? `
+      <section class="card">
+        <div class="calendar-grid-head">
+          ${WEEKDAYS.map((w) => `<div>${w}</div>`).join('')}
+        </div>
+        <div class="calendar-grid" data-testid="calendar-grid">
+          ${Array.from({ length: calendar.leadingEmptyDays }, () => `<div class="calendar-cell is-empty"></div>`).join('')}
+          ${calendar.days
+            .map((d) => {
+              const isSelected = activeDayIso === d.date;
+              const hasClosure = d.events.some((e) => e.eventType === 'monthly_closure');
+              return `
+                <button
+                  type="button"
+                  class="calendar-cell ${d.isToday ? 'is-today' : ''} ${isSelected ? 'is-selected' : ''} ${d.hasOverdue ? 'has-overdue' : d.hasPending ? 'has-pending' : ''}"
+                  data-action="select-calendar-day"
+                  data-date="${d.date}"
+                >
+                  <span class="calendar-day-num tabular">${d.day}</span>
+                  <span class="calendar-dots" aria-hidden="true">
+                    ${d.hasIncome ? '<span class="cal-dot is-income"></span>' : ''}
+                    ${d.hasOverdue ? '<span class="cal-dot is-overdue"></span>' : ''}
+                    ${d.hasPending ? '<span class="cal-dot is-pending"></span>' : ''}
+                    ${d.hasPaid ? '<span class="cal-dot is-paid"></span>' : ''}
+                    ${hasClosure ? '<span class="cal-dot is-closure"></span>' : ''}
+                  </span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
 
-      <div class="calendar-legend">
-        <span><span class="cal-dot is-income"></span> Ingreso</span>
-        <span><span class="cal-dot is-paid"></span> Pagado</span>
-        <span><span class="cal-dot is-pending"></span> Pendiente</span>
-        <span><span class="cal-dot is-overdue"></span> Vencido</span>
-      </div>
-    </section>
+        <div class="calendar-legend">
+          <span><span class="cal-dot is-income"></span> Ingreso</span>
+          <span><span class="cal-dot is-paid"></span> Pagado</span>
+          <span><span class="cal-dot is-pending"></span> Pendiente</span>
+          <span><span class="cal-dot is-overdue"></span> Vencido</span>
+          <span><span class="cal-dot is-closure"></span> Cierre mes</span>
+        </div>
+      </section>
+    `
+        : calendarViewMode === 'week'
+        ? `
+      <section class="card" data-testid="calendar-week-view">
+        <h2 class="section-title">Semana (${formatDateCL(weekDates[0])} al ${formatDateCL(weekDates[6])})</h2>
+        <div class="week-strip" style="margin-top: 10px;">
+          ${weekDates
+            .map((dIso) => {
+              const dayEvs = (calendar.daysMap[dIso] || []).filter(filterEvent);
+              const isSelected = defaultAnchorDate === dIso;
+              return `
+                <button type="button" class="calendar-cell ${isSelected ? 'is-selected' : ''}" data-action="select-calendar-day" data-date="${dIso}">
+                  <span class="calendar-day-num tabular">${dIso.slice(8, 10)}/${dIso.slice(5, 7)}</span>
+                  <span class="field-hint">${dayEvs.length} ev.</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+        ${
+          weekEvents.length === 0
+            ? '<p class="field-hint" style="margin-top: 10px;">Sin eventos programados en esta semana.</p>'
+            : renderCalendarEventRows(weekEvents)
+        }
+      </section>
+    `
+        : `
+      <section class="card" data-testid="calendar-day-view">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Vista diaria · ${formatDateCL(defaultAnchorDate)}</h2>
+          </div>
+          <div class="action-row" style="gap: 6px;">
+            <button type="button" class="btn btn-secondary btn-xs" data-action="calendar-prev-day" data-date="${defaultAnchorDate}">← Día</button>
+            <button type="button" class="btn btn-secondary btn-xs" data-action="calendar-next-day" data-date="${defaultAnchorDate}">Día →</button>
+          </div>
+        </div>
+        ${
+          singleDayEvents.length === 0
+            ? '<p class="field-hint" style="margin-top: 10px;">Sin movimientos ni vencimientos para este día.</p>'
+            : renderCalendarEventRows(singleDayEvents)
+        }
+      </section>
+    `
+    }
 
     ${
-      activeDayIso
+      calendarViewMode === 'month' && activeDayIso
         ? `
       <section class="card" data-testid="calendar-selected-day">
         <div class="section-header">
@@ -202,6 +286,24 @@ export function renderCalendarioView({
   `;
 }
 
+function renderCalendarEventAction(ev) {
+  if (ev.isPaid) return '';
+  if (ev.eventType === 'bill' && !ev.isEstimated) {
+    return `<button type="button" class="btn btn-success btn-xs" data-action="pay-bill" data-bill-id="${escapeHtml(ev.sourceId)}">Marcar pagada</button>`;
+  }
+  if (ev.eventType === 'debt_due') {
+    return `<button type="button" class="btn btn-success btn-xs" data-action="pay-debt" data-debt-id="${escapeHtml(ev.sourceId)}">Registrar pago</button>`;
+  }
+  if (ev.eventType === 'recurring_occurrence' && ev.canConfirm) {
+    const label = ev.movementType === 'income' ? 'Marcar recibido' : 'Marcar pagado';
+    return `<button type="button" class="btn btn-success btn-xs" data-action="confirm-occurrence" data-occurrence-id="${escapeHtml(ev.sourceId)}">${label}</button>`;
+  }
+  if (ev.eventType === 'monthly_closure') {
+    return `<button type="button" class="btn btn-soft btn-xs" data-action="go-plan-tab" data-plan-tab="cierres">Ir a Cierres</button>`;
+  }
+  return '';
+}
+
 function renderCalendarEventRows(events) {
   return `
     <div class="item-list" style="margin-top: 8px;">
@@ -209,6 +311,9 @@ function renderCalendarEventRows(events) {
         .map((ev) => {
           const meta = EVENT_STATUS_META[ev.status] || EVENT_STATUS_META.pending;
           const isPositive = ev.sign > 0;
+          const isClosure = ev.eventType === 'monthly_closure';
+          const actionBtn = renderCalendarEventAction(ev);
+
           return `
             <article class="item-card ${ev.isPaid ? 'is-paid' : ev.status === 'overdue' ? 'is-overdue' : 'is-pending'}">
               <div class="item-top">
@@ -217,15 +322,16 @@ function renderCalendarEventRows(events) {
                   <div class="item-meta">
                     <span class="badge ${meta.badgeClass}">${meta.label}</span>
                     <span class="badge badge-neutral">${escapeHtml(ev.typeLabel)}</span>
-                    ${ev.isEstimated ? '<span class="badge badge-primary">Estimado</span>' : ''}
+                    ${ev.isEstimated && !isClosure ? '<span class="badge badge-primary">Programado</span>' : ''}
                     <span>${formatDateCL(ev.date)}</span>
                   </div>
                 </div>
-                <div class="item-amount tabular" style="color: ${isPositive ? 'var(--success)' : 'var(--text)'};">
-                  ${isPositive ? '+' : '-'}${formatCLP(ev.amount)}
+                <div class="item-amount tabular" style="color: ${isClosure ? 'var(--text-soft)' : isPositive ? 'var(--success)' : 'var(--text)'};">
+                  ${isClosure ? 'Cierre' : `${isPositive ? '+' : '-'}${formatCLP(ev.amount)}`}
                 </div>
               </div>
               ${ev.subtitle ? `<p class="item-desc">${escapeHtml(ev.subtitle)}</p>` : ''}
+              ${actionBtn ? `<div class="item-actions">${actionBtn}</div>` : ''}
             </article>
           `;
         })

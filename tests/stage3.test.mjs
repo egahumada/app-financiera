@@ -25,6 +25,10 @@ function createStage3MockSupabaseFetch({ missingStage3 = false } = {}) {
     bill_templates: [],
     bill_instances: [],
     bill_payments: [],
+    recurring_rules: [],
+    recurring_occurrences: [],
+    monthly_closures: [],
+    reminder_preferences: [],
     ...(missingStage3
       ? {}
       : {

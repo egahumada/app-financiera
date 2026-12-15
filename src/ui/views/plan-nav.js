@@ -1,8 +1,10 @@
 const PLAN_TABS = [
   { id: 'deudas', label: 'Deudas' },
   { id: 'ahorro', label: 'Ahorro' },
+  { id: 'recurrentes', label: 'Recurrentes' },
   { id: 'calendario', label: 'Calendario' },
   { id: 'proyeccion', label: 'Proyección' },
+  { id: 'cierres', label: 'Cierres' },
   { id: 'informes', label: 'Informes' },
 ];
 

@@ -27,7 +27,11 @@ where schemaname = 'public'
     'debts',
     'debt_payments',
     'savings_goals',
-    'savings_movements'
+    'savings_movements',
+    'recurring_rules',
+    'recurring_occurrences',
+    'monthly_closures',
+    'reminder_preferences'
   )
 order by tablename;
 

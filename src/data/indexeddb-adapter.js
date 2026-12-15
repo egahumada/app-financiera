@@ -1,7 +1,7 @@
 // Adaptador de persistencia IndexedDB con respaldo en memoria para entornos de prueba Node.
 
 const DB_NAME = 'mi_control_financiero_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const STORES = [
   { name: 'financial_periods', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
@@ -15,6 +15,10 @@ const STORES = [
   { name: 'debt_payments', keyPath: 'id', indexes: [{ name: 'debt_id', keyPath: 'debt_id', unique: false }, { name: 'period_id', keyPath: 'period_id', unique: false }] },
   { name: 'savings_goals', keyPath: 'id', indexes: [{ name: 'status', keyPath: 'status', unique: false }] },
   { name: 'savings_movements', keyPath: 'id', indexes: [{ name: 'goal_id', keyPath: 'goal_id', unique: false }, { name: 'period_id', keyPath: 'period_id', unique: false }] },
+  { name: 'recurring_rules', keyPath: 'id', indexes: [{ name: 'is_active', keyPath: 'is_active', unique: false }] },
+  { name: 'recurring_occurrences', keyPath: 'id', indexes: [{ name: 'rule_id', keyPath: 'rule_id', unique: false }, { name: 'status', keyPath: 'status', unique: false }, { name: 'occurrence_key', keyPath: 'occurrence_key', unique: true }] },
+  { name: 'monthly_closures', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
+  { name: 'reminder_preferences', keyPath: 'id', indexes: [] },
   { name: 'meta', keyPath: 'key', indexes: [] },
 ];
 
