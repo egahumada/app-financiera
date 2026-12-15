@@ -216,6 +216,11 @@ function updateNav() {
   if (secBtn) {
     secBtn.classList.toggle('is-active', uiState.tab === 'seguridad');
   }
+
+  const quickFab = document.getElementById('quick-add-fab');
+  if (quickFab) {
+    quickFab.hidden = Boolean(security.isLocked) || uiState.tab === 'asistente';
+  }
 }
 
 async function renderSecurityGate() {
@@ -240,7 +245,7 @@ async function renderSecurityGate() {
     gate.hidden = true;
     gate.innerHTML = '';
     if (appShell) appShell.hidden = false;
-    if (quickFab) quickFab.hidden = false;
+    if (quickFab) quickFab.hidden = uiState.tab === 'asistente';
     if (uiState.state && main && !main.innerHTML.trim()) {
       renderActiveView();
     }

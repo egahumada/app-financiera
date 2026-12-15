@@ -7,7 +7,7 @@ import {
 } from '../../domain/assistant.js';
 import { formatCLP } from '../../domain/currency.js';
 import { formatDateCL } from '../../domain/dates.js';
-import { renderCharacterSprite } from '../character.js';
+import { renderCharacterSprite, resolveCharacterAnimation } from '../character.js';
 import { renderGroupedBarChartSVG, renderTrendLineChartSVG } from '../charts.js';
 import { escapeHtml } from '../utils.js';
 
@@ -39,6 +39,15 @@ function resolveHeaderCharacterMood({ activeMessages, isAnalyzing, recommendatio
   return 'greeting';
 }
 
+const COMPACT_MOOD_LABELS = {
+  idle: 'En línea',
+  greeting: 'Listo para ayudarte',
+  thinking: 'Analizando...',
+  celebrating: 'Buen avance',
+  worried: 'Alerta financiera',
+  sleeping: 'En descanso',
+};
+
 export function renderAsistenteView({
   state,
   subTab = 'chat',
@@ -63,46 +72,60 @@ export function renderAsistenteView({
     recommendations,
     summary: context.summary,
   });
+  const animInfo = resolveCharacterAnimation(headerMood);
+  const compactMoodLabel = isAnalyzing
+    ? 'Analizando datos...'
+    : COMPACT_MOOD_LABELS[animInfo.requestedState] || 'Listo';
 
   const simResult = runWhatIfSimulation(context, whatIfInput);
 
   return `
-    <section class="card hero-card-anime" data-testid="asistente-hero-card">
-      <div class="companion-row">
-        ${renderCharacterSprite({
-          state: headerMood,
-          heightPx: 124,
-          testId: 'asistente-character-sprite',
-          showBadge: true,
-        })}
-        <div class="companion-copy">
-          <div class="item-meta">
-            <span class="badge badge-primary">Asistente Financiero</span>
-            <span class="badge badge-neutral">Solo lectura · CLP</span>
-            ${
-              isAnalyzing
-                ? '<span class="badge badge-warning" data-testid="assistant-analyzing-indicator">Analizando datos reales...</span>'
-                : ''
-            }
+    <section class="card hero-card-anime asistente-compact-header" data-testid="asistente-hero-card">
+      <div class="asistente-header-row">
+        <div class="asistente-avatar-frame" title="${escapeHtml(animInfo.stateLabel)}">
+          ${renderCharacterSprite({
+            state: headerMood,
+            heightPx: 66,
+            testId: 'asistente-character-sprite',
+            showBadge: false,
+            compact: true,
+          })}
+        </div>
+        <div class="asistente-header-meta">
+          <div class="asistente-title-line">
+            <h1 class="section-title">Asistente Financiero</h1>
+            <span
+              class="badge ${
+                headerMood === 'worried'
+                  ? 'badge-warning'
+                  : headerMood === 'celebrating'
+                  ? 'badge-paid'
+                  : 'badge-primary'
+              }"
+              ${isAnalyzing ? 'data-testid="assistant-analyzing-indicator"' : ''}
+            >
+              ${escapeHtml(compactMoodLabel)}
+            </span>
           </div>
-          <h1 class="section-title" style="margin-top: 4px;">Asistente Financiero Inteligente</h1>
-          <p class="section-subtitle">
-            Conectado a tus datos reales de ${escapeHtml(context.periodLabel)}. Disponible actual:
-            <strong class="tabular">${escapeHtml(formatCLP(context.summary.availableMoney))}</strong>.
-          </p>
-          <div class="action-row" style="margin-top: 8px;">
-            <button type="button" class="btn btn-soft btn-xs" data-action="assistant-new-conversation" data-testid="btn-assistant-new-conv">
-              + Nueva conversación
-            </button>
-            <button type="button" class="btn btn-secondary btn-xs" data-action="assistant-subtab" data-assistant-subtab="whatif">
-              Simular "¿Qué pasa si...?"
+          <div class="asistente-subline">
+            <span>
+              ${escapeHtml(context.periodLabel)} · Disponible:
+              <strong class="tabular">${escapeHtml(formatCLP(context.summary.availableMoney))}</strong>
+            </span>
+            <button
+              type="button"
+              class="btn btn-soft btn-xs"
+              data-action="assistant-new-conversation"
+              data-testid="btn-assistant-new-conv"
+            >
+              + Nueva
             </button>
           </div>
         </div>
       </div>
     </section>
 
-    <nav class="subnav-tabs" aria-label="Secciones del asistente" data-testid="asistente-subnav">
+    <nav class="subnav-tabs asistente-subnav" aria-label="Secciones del asistente" data-testid="asistente-subnav">
       <button
         type="button"
         class="subnav-pill ${subTab === 'chat' ? 'is-active' : ''}"
@@ -128,7 +151,7 @@ export function renderAsistenteView({
         data-assistant-subtab="insights"
         data-testid="tab-assistant-insights"
       >
-        Recomendaciones y 30/60/90d
+        Alertas y 30/60/90d
       </button>
       <button
         type="button"
@@ -144,35 +167,12 @@ export function renderAsistenteView({
     ${
       subTab === 'chat'
         ? `
-      <section class="card" data-testid="assistant-faq-card">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">Preguntas frecuentes rápidas</h2>
-            <p class="section-subtitle">Toca cualquier consulta para calcular al instante con tus datos reales.</p>
-          </div>
-        </div>
-        <div class="assistant-faq-strip" style="margin-top: 10px;">
-          ${ASSISTANT_FAQ_PROMPTS.map(
-            (q) => `
-            <button
-              type="button"
-              class="quick-chip"
-              data-action="assistant-faq"
-              data-faq-query="${escapeHtml(q)}"
-            >
-              ${escapeHtml(q)}
-            </button>
-          `
-          ).join('')}
-        </div>
-      </section>
-
       <section class="card assistant-chat-card" data-testid="assistant-chat-card">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">${escapeHtml(activeConv?.title || 'Conversación actual')}</h2>
-            <p class="section-subtitle">Consultas en español natural · Sin alterar registros financieros reales</p>
-          </div>
+        <div class="assistant-chat-top">
+          <h2 class="section-title" style="font-size: 0.98rem;">
+            ${escapeHtml(activeConv?.title || 'Conversación actual')}
+          </h2>
+          <span class="badge badge-neutral">Solo lectura · CLP</span>
         </div>
 
         <div class="assistant-messages" data-testid="assistant-messages">
@@ -185,7 +185,7 @@ export function renderAsistenteView({
                 <span class="field-hint">${escapeHtml(context.periodLabel)}</span>
               </div>
               <p class="assistant-bubble-text">
-                ¡Hola! Soy tu asistente financiero personal. Pregúntame por tu saldo disponible, gastos por categoría, deudas prioritarias, próximos pagos, proyecciones a 30/60/90 días o escenarios "¿Qué pasaría si...?".
+                ¡Hola! Pregúntame por tu saldo disponible, gastos por categoría, deudas prioritarias, próximos pagos, proyecciones a 30/60/90 días o escenarios "¿Qué pasaría si...?".
               </p>
             </article>
           `
@@ -209,7 +209,7 @@ export function renderAsistenteView({
                       <article class="assistant-bubble is-assistant" data-testid="assistant-msg-reply">
                         <div class="assistant-bubble-head">
                           <span class="badge badge-primary">${escapeHtml(meta.title || 'Análisis')}</span>
-                          <span class="badge badge-neutral">Solo lectura</span>
+                          <span class="badge badge-neutral">Datos reales</span>
                         </div>
                         <p class="assistant-bubble-text">${escapeHtml(msg.content)}</p>
                         ${
@@ -246,12 +246,12 @@ export function renderAsistenteView({
                         }
                         ${
                           meta.missingDataNote
-                            ? `<p class="field-hint" style="color: var(--warning); margin-top: 6px;">⚠ ${escapeHtml(meta.missingDataNote)}</p>`
+                            ? `<p class="field-hint" style="color: var(--warning); margin-top: 4px;">⚠ ${escapeHtml(meta.missingDataNote)}</p>`
                             : ''
                         }
                         ${
                           sources.length
-                            ? `<p class="field-hint" style="margin-top: 6px;">Fuentes: ${escapeHtml(sources.join(' · '))}</p>`
+                            ? `<p class="field-hint" style="margin-top: 4px;">Fuentes: ${escapeHtml(sources.join(' · '))}</p>`
                             : ''
                         }
                       </article>
@@ -271,7 +271,7 @@ export function renderAsistenteView({
               maxlength="400"
               enterkeyhint="send"
               autocomplete="off"
-              placeholder="Ej: ¿Cuánto dinero tengo disponible actualmente?"
+              placeholder="Pregunta sobre tu dinero, gastos o deudas..."
               required
             />
           </div>
@@ -284,6 +284,27 @@ export function renderAsistenteView({
             ${isAnalyzing ? 'Analizando...' : 'Enviar'}
           </button>
         </form>
+      </section>
+
+      <section class="card assistant-faq-card" data-testid="assistant-faq-card">
+        <div class="section-header" style="margin-bottom: 6px;">
+          <h2 class="section-title" style="font-size: 0.9rem;">Preguntas sugeridas</h2>
+          <span class="field-hint">Toca para preguntar</span>
+        </div>
+        <div class="assistant-faq-strip">
+          ${ASSISTANT_FAQ_PROMPTS.map(
+            (q) => `
+            <button
+              type="button"
+              class="quick-chip"
+              data-action="assistant-faq"
+              data-faq-query="${escapeHtml(q)}"
+            >
+              ${escapeHtml(q)}
+            </button>
+          `
+          ).join('')}
+        </div>
       </section>
     `
         : ''
@@ -504,7 +525,7 @@ export function renderAsistenteView({
 
         ${
           conversations.length === 0
-            ? '<p class="field-hint" style="margin-top: 8px;">Aún no guardas conversaciones. Escribe tu primera pregunta en la pestaña Conversar.</p>'
+            ? '<p class="field-hint" style="margin-top: 8px;">Aún no guardas conversaciones. Escribe tu primera pregunta en Conversar.</p>'
             : `
           <div class="item-list" style="margin-top: 10px;">
             ${conversations

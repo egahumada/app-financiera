@@ -154,6 +154,7 @@ export function renderCharacterSprite({
   testId = 'character-sprite',
   className = '',
   showBadge = false,
+  compact = false,
 } = {}) {
   const anim = resolveCharacterAnimation(state);
   const initialStyle = getCharacterFrameStyle(anim, 0);
@@ -161,7 +162,7 @@ export function renderCharacterSprite({
 
   return `
     <div
-      class="character-stage is-state-${escapeHtml(anim.requestedState)} ${escapeHtml(className)}"
+      class="character-stage is-state-${escapeHtml(anim.requestedState)} ${compact ? 'is-compact' : ''} ${escapeHtml(className)}"
       data-testid="${escapeHtml(testId)}"
       data-character-state="${escapeHtml(anim.requestedState)}"
       data-animation-source="${escapeHtml(anim.src)}"

@@ -102,21 +102,33 @@ async function runStage7Suite(browserType, name, baseUrl, contextOptions, launch
   await page.click('[data-testid="nav-tab-asistente"]');
   await page.waitForSelector('[data-testid="asistente-hero-card"]');
 
-  // 1. Verificar personaje oficial en Asistente sin deformación ni desborde horizontal
+  // 1. Verificar encuadre compacto del personaje, protagonismo del chat y ausencia de desborde horizontal
   const uiCheck = await page.evaluate(() => {
+    const hero = document.querySelector('[data-testid="asistente-hero-card"]')?.getBoundingClientRect();
     const stage = document.querySelector('[data-testid="asistente-character-sprite"]');
     const sprite = stage?.querySelector('[data-character-sprite]');
     const rect = sprite?.getBoundingClientRect();
+    const chatCard = document.querySelector('[data-testid="assistant-chat-card"]')?.getBoundingClientRect();
+    const quickFabHidden = Boolean(document.getElementById('quick-add-fab')?.hidden);
     return {
       hasSprite: Boolean(sprite),
       width: rect?.width || 0,
       height: rect?.height || 0,
+      heroH: hero?.height || 0,
+      chatTop: chatCard?.top || 0,
+      chatW: chatCard?.width || 0,
+      chatH: chatCard?.height || 0,
+      quickFabHidden,
       noHorizOverflow:
         document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1,
     };
   });
   assert.equal(uiCheck.hasSprite, true);
-  assert.ok(uiCheck.width > 30 && uiCheck.height > 90);
+  assert.ok(uiCheck.width > 18 && uiCheck.height <= 80, `Personaje demasiado grande en ${name}: ${uiCheck.height}px`);
+  assert.ok(uiCheck.heroH <= 110, `Encabezado del asistente muy alto en ${name}: ${uiCheck.heroH}px`);
+  assert.ok(uiCheck.chatTop <= 265, `El chat empieza muy abajo en ${name}: ${uiCheck.chatTop}px`);
+  assert.ok(uiCheck.chatW > uiCheck.width * 5 && uiCheck.chatH > uiCheck.height * 3);
+  assert.equal(uiCheck.quickFabHidden, true);
   assert.equal(uiCheck.noHorizOverflow, true, `Desborde horizontal en ${name}`);
 
   // 2. Consulta en español natural sobre saldo disponible (debe coincidir exactamente con realAvailableBefore)
