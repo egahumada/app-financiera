@@ -82,7 +82,7 @@ Aplicación web progresiva (PWA) móvil-primaria optimizada para computador y iP
 
 - **Identidad Anime 2D y Personaje Oficial** (`assets/character/`, `src/ui/character.js`):
   - Tema oscuro moderno (`#090b16`) con acentos morado eléctrico, azul cian y naranja.
-  - Personaje oficial basado en `character_master.png` y `idle.png` (`1024×438`, 8 fotogramas de `128×438` sin deformación) en Inicio, Pantalla de Bloqueo y Seguridad, con soporte declarativo para `idle`, `greeting`, `thinking`, `celebrating`, `worried` y `sleeping`.
+  - Personaje oficial basado en `character_master.png`, `idle.png` (`1024×438`, 8 fotogramas `128×438`) y las 5 poses dedicadas (`greeting.png` `177×438`, `thinking.png` `150×438`, `celebrating.png` `200×438`, `worried.png` `165×438`, `sleeping.png` `159×438`) sin deformación en Inicio, Pantalla de Bloqueo y Seguridad.
 - **Bloqueo local y Pantalla de Bienvenida** (`src/security/`, `src/ui/views/lock-screen.js`):
   - Cuadrícula interactiva `3 × 3` cifrada localmente con **PBKDF2-SHA256** (`100.000` iteraciones + sal aleatoria de 16 bytes; nunca en texto plano ni enviada a Supabase) y espera progresiva ante fallos.
   - Biometría y Passkeys reales vía WebAuthn de plataforma (Face ID, Touch ID, Windows Hello, Android) sin simulación cuando no está disponible.

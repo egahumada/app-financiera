@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mcf-etapa6-v2';
+const CACHE_NAME = 'mcf-etapa6-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,11 @@ const ASSETS = [
   './icons/icon-maskable-512.png',
   './assets/character/idle.png',
   './assets/character/character_master.png',
+  './assets/character/greeting.png',
+  './assets/character/thinking.png',
+  './assets/character/celebrating.png',
+  './assets/character/worried.png',
+  './assets/character/sleeping.png',
   './src/styles/app.css',
   './src/main.js',
   './src/config.js',

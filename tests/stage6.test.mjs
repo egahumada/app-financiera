@@ -52,11 +52,25 @@ test('Etapa 6 - Personaje oficial y spritesheets mantienen proporciones exactas 
   assert.equal(idleAnim.frameHeight, 438);
   assert.equal(idleAnim.frames, 8);
 
-  for (const state of ['greeting', 'thinking', 'celebrating', 'worried', 'sleeping']) {
+  const expectedSizes = {
+    greeting: [177, 438],
+    thinking: [150, 438],
+    celebrating: [200, 438],
+    worried: [165, 438],
+    sleeping: [159, 438],
+  };
+
+  for (const state of Object.keys(expectedSizes)) {
     assert.ok(CHARACTER_ANIMATIONS[state], `Falta estado ${state}`);
+    const [expW, expH] = expectedSizes[state];
+    const buf = fs.readFileSync(`./assets/character/${state}.png`);
+    assert.equal(buf.readUInt32BE(16), expW, `Ancho incorrecto en ${state}.png`);
+    assert.equal(buf.readUInt32BE(20), expH, `Alto incorrecto en ${state}.png`);
     const resolved = resolveCharacterAnimation(state);
-    assert.equal(resolved.frameWidth, 128);
-    assert.equal(resolved.frameHeight, 438);
+    assert.equal(resolved.available, true);
+    assert.equal(resolved.usesFallback, false);
+    assert.equal(resolved.frameWidth, expW);
+    assert.equal(resolved.frameHeight, expH);
   }
 });
 

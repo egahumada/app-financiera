@@ -1743,7 +1743,7 @@ async function bootstrap() {
 
   if (!security.isLocked) {
     renderActiveView();
-  } else {
+  } else if (!document.getElementById('security-gate')?.querySelector('[data-testid="lock-screen"]')) {
     await renderSecurityGate();
   }
 

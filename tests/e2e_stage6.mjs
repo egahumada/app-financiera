@@ -64,7 +64,9 @@ function startStaticServer() {
 }
 
 async function swipePattern(page, gridSelector, nodeIndexes) {
-  const box = await page.locator(`${gridSelector} svg`).boundingBox();
+  const svgLoc = page.locator(`${gridSelector} svg`);
+  await svgLoc.waitFor({ state: 'visible' });
+  const box = await svgLoc.boundingBox();
   assert.ok(box && box.width > 100, `Grilla ${gridSelector} no visible`);
   const coords = [50, 130, 210];
   const pts = nodeIndexes.map((idx) => {
@@ -103,10 +105,12 @@ async function runStage6Suite(browserType, name, baseUrl, contextOptions, launch
     const bodyBg = getComputedStyle(document.body).backgroundColor;
     const manifestLink = document.querySelector('link[rel="manifest"]')?.getAttribute('href');
     const appleIcon = document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href');
-    const sprite = document.querySelector('[data-testid="inicio-character-sprite"] [data-character-sprite]');
+    const stage = document.querySelector('[data-testid="inicio-character-sprite"]');
+    const sprite = stage?.querySelector('[data-character-sprite]');
     const spriteRect = sprite ? sprite.getBoundingClientRect() : null;
+    const animSrc = stage?.getAttribute('data-animation-source') || './assets/character/idle.png';
     const img = new Image();
-    img.src = './assets/character/idle.png';
+    img.src = animSrc;
     await new Promise((res, rej) => {
       img.onload = res;
       img.onerror = rej;
@@ -122,6 +126,7 @@ async function runStage6Suite(browserType, name, baseUrl, contextOptions, launch
       bodyBg,
       manifestLink,
       appleIcon,
+      animSrc,
       imgWidth: img.naturalWidth,
       imgHeight: img.naturalHeight,
       spriteRatio: spriteRect ? spriteRect.width / spriteRect.height : 0,
@@ -132,10 +137,11 @@ async function runStage6Suite(browserType, name, baseUrl, contextOptions, launch
 
   assert.equal(visualCheck.manifestLink, './manifest.json');
   assert.equal(visualCheck.appleIcon, './icons/icon-180.png');
-  assert.equal(visualCheck.imgWidth, 1024);
+  assert.equal(visualCheck.animSrc, './assets/character/worried.png');
+  assert.equal(visualCheck.imgWidth, 165);
   assert.equal(visualCheck.imgHeight, 438);
   assert.ok(
-    Math.abs(visualCheck.spriteRatio - 128 / 438) < 0.04,
+    Math.abs(visualCheck.spriteRatio - visualCheck.imgWidth / visualCheck.imgHeight) < 0.03,
     `Proporción alterada en ${name}: ${visualCheck.spriteRatio}`
   );
   assert.equal(visualCheck.noHorizOverflow, true, `Desborde horizontal en ${name}`);
@@ -178,16 +184,20 @@ async function runStage6Suite(browserType, name, baseUrl, contextOptions, launch
   assert.ok(rawStored.includes('PBKDF2-SHA256'));
   assert.equal(rawStored.includes('0-1-2-5-8'), false);
 
-  // 3. Bloqueo manual: debe ocultar datos financieros y vaciar #app-main
+  // 3. Bloqueo manual: debe ocultar datos financieros, vaciar #app-main y mostrar sleeping.png
   await page.click('[data-testid="btn-lock-now"]');
   await page.waitForSelector('[data-testid="lock-screen"]', { state: 'visible' });
 
   const hiddenCheck = await page.evaluate(() => ({
     appHidden: document.getElementById('app').hidden,
     mainEmpty: document.getElementById('app-main').innerHTML.trim() === '',
+    lockAnim: document
+      .querySelector('[data-testid="lock-character-sprite"]')
+      ?.getAttribute('data-animation-source'),
   }));
   assert.equal(hiddenCheck.appHidden, true);
   assert.equal(hiddenCheck.mainEmpty, true);
+  assert.equal(hiddenCheck.lockAnim, './assets/character/sleeping.png');
 
   // 4. Patrón incorrecto muestra error sin desbloquear; patrón correcto desbloquea
   await swipePattern(page, '#unlock-pattern-grid', [6, 7, 8, 5]);
