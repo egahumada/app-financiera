@@ -34,6 +34,8 @@ function createStage5MockSupabaseFetch({ missingStage5 = false } = {}) {
     debt_payments: [],
     savings_goals: [],
     savings_movements: [],
+    assistant_conversations: [],
+    assistant_messages: [],
     ...(missingStage5
       ? {}
       : {

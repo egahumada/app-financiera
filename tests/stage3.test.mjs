@@ -29,6 +29,8 @@ function createStage3MockSupabaseFetch({ missingStage3 = false } = {}) {
     recurring_occurrences: [],
     monthly_closures: [],
     reminder_preferences: [],
+    assistant_conversations: [],
+    assistant_messages: [],
     ...(missingStage3
       ? {}
       : {

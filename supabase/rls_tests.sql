@@ -31,7 +31,9 @@ where schemaname = 'public'
     'recurring_rules',
     'recurring_occurrences',
     'monthly_closures',
-    'reminder_preferences'
+    'reminder_preferences',
+    'assistant_conversations',
+    'assistant_messages'
   )
 order by tablename;
 

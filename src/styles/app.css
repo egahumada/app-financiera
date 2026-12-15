@@ -675,7 +675,7 @@ body {
   border-top: 1px solid var(--border);
   padding: 6px 2px calc(6px + env(safe-area-inset-bottom));
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 1px;
 }
 
@@ -690,7 +690,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  font-size: 0.58rem;
+  font-size: 0.54rem;
   font-weight: 600;
   cursor: pointer;
   padding: 4px 1px;
@@ -1605,4 +1605,146 @@ body.is-keyboard-open .app-main {
   .action-row {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+
+/* Etapa 7: Asistente Financiero Inteligente */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+
+.assistant-faq-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.assistant-faq-strip .quick-chip {
+  flex: 0 0 auto;
+  min-height: 38px;
+  white-space: nowrap;
+}
+
+@media (min-width: 820px) {
+  .assistant-faq-strip {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .assistant-faq-strip .quick-chip {
+    white-space: normal;
+  }
+}
+
+.assistant-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  margin-bottom: 14px;
+  max-height: 460px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-right: 4px;
+}
+
+.assistant-bubble {
+  border-radius: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.assistant-bubble.is-user {
+  align-self: flex-end;
+  max-width: 88%;
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.28), rgba(79, 70, 229, 0.22));
+  border-color: rgba(124, 58, 237, 0.5);
+}
+
+.assistant-bubble.is-assistant {
+  align-self: stretch;
+  background: var(--surface-muted);
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+.assistant-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.assistant-bubble-text {
+  margin: 0;
+  font-size: 0.94rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.assistant-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.assistant-metric-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.assistant-metric-pill span {
+  font-size: 0.72rem;
+  color: var(--text-soft);
+}
+
+.assistant-metric-pill strong {
+  font-size: 0.95rem;
+  color: var(--accent-blue);
+}
+
+.assistant-details-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.assistant-composer {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.assistant-composer input {
+  width: 100%;
+  min-height: 46px;
+}
+
+.assistant-composer button {
+  min-height: 46px;
+  white-space: nowrap;
+}
+
+.item-card.is-selected {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px rgba(124, 58, 237, 0.4);
 }

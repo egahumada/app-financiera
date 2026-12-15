@@ -151,6 +151,9 @@ export function renderInicioView({
             }
           </p>
           <div style="margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-primary btn-xs" data-action="go-tab" data-tab="asistente" data-testid="btn-inicio-asistente">
+              Asistente financiero
+            </button>
             <button type="button" class="btn btn-soft btn-xs" data-action="go-tab" data-tab="seguridad">
               Seguridad y bloqueo
             </button>

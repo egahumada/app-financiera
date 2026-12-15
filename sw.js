@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mcf-etapa6-v3';
+const CACHE_NAME = 'mcf-etapa7-v1';
 const ASSETS = [
   './',
   './index.html',
@@ -24,6 +24,7 @@ const ASSETS = [
   './src/domain/finance.js',
   './src/domain/analytics.js',
   './src/domain/automation.js',
+  './src/domain/assistant.js',
   './src/data/indexeddb-adapter.js',
   './src/data/supabase-client.js',
   './src/data/repository.js',
@@ -37,6 +38,7 @@ const ASSETS = [
   './src/ui/character.js',
   './src/ui/views/lock-screen.js',
   './src/ui/views/seguridad.js',
+  './src/ui/views/asistente.js',
   './src/ui/views/inicio.js',
   './src/ui/views/ingresos.js',
   './src/ui/views/gastos.js',

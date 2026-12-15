@@ -91,32 +91,40 @@ Aplicación web progresiva (PWA) móvil-primaria optimizada para computador y iP
 - **PWA y Compatibilidad iPhone / Android / Escritorio**:
   - Íconos PNG dedicados (`180×180` Apple Touch Icon, `192×192`, `512×512` y maskable), `viewport-fit=cover`, manejo de áreas seguras (`env(safe-area-inset-*)`), inputs `>= 16px` en móviles para evitar zoom automático en Safari iOS y manejo de teclado virtual (`visualViewport`).
 
+## Funcionalidades Etapa 7 y Última (Asistente Financiero Inteligente)
+
+- **Centro "ASISTENTE FINANCIERO"** (`Asist.` en navegación / acceso directo en Inicio):
+  - Protagonizado por el personaje Anime oficial con reacciones contextuales (`greeting`, `thinking`, `celebrating`, `worried`, `idle`).
+  - Comprende consultas en español natural sobre ingresos, gastos, saldos reales/comprometidos, presupuestos, deudas prioritarias, próximos vencimientos, comparación mensual, ahorro y proyecciones a 30/60/90 días, reutilizando exactamente los módulos de cálculo de Etapas 1 a 5 (cero APIs externas pagadas obligatorias y puente modular backend listo en `createExternalAIProviderAdapter`).
+- **Simulador "¿Qué pasaría si...?" y Recomendaciones fundamentadas**:
+  - Simula cambios de gastos por categoría o porcentaje, ahorro adicional, adelanto de deudas, ingresos extraordinarios, gastos inesperados o eliminación de compromisos recurrentes en horizontes de 3, 6 y 12 meses sin mutar datos reales.
+  - Emite recomendaciones explicando qué detectó, qué datos reales utilizó, por qué importa, acción sugerida e impacto estimado.
+- **Memoria financiera e historial privado**:
+  - Conversaciones persistidas localmente en IndexedDB (`DB_VERSION = 5`) y sincronizadas en Supabase (`assistant_conversations` y `assistant_messages`) con políticas RLS estrictas por `auth.uid() = user_id` y modo estricto de solo lectura financiera.
+
 ## Estructura del proyecto
 
 - `index.html`, `manifest.json`, `sw.js`, `_headers` — Shell PWA listo para despliegue estático en Cloudflare Pages (sin paso de build).
-- `assets/character/` — Recursos gráficos oficiales del personaje (`character_master.png`, `idle.png`).
+- `assets/character/` — Recursos gráficos oficiales del personaje (`character_master.png`, `idle.png`, `greeting.png`, `thinking.png`, `celebrating.png`, `worried.png`, `sleeping.png`).
 - `icons/` — Íconos PWA SVG y PNG para Safari iOS (`icon-180.png`), Android (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png`) y escritorio.
-- `src/domain/` — Formato CLP (`currency.js`), fechas con soporte bisiesto/UTC (`dates.js`), lógica financiera (`finance.js`), exportación CSV/XLSX (`export.js`), análisis Etapa 4 (`analytics.js`) y automatización Etapa 5 (`automation.js`).
+- `src/domain/` — Formato CLP (`currency.js`), fechas (`dates.js`), lógica financiera (`finance.js`), exportación (`export.js`), análisis (`analytics.js`), automatización (`automation.js`) y motor del asistente (`assistant.js`).
 - `src/security/` — Patrón `3 × 3` PBKDF2-SHA256 (`pattern-lock.js`), Passkeys WebAuthn (`webauthn.js`) y gestor de inactividad/sesión (`security-manager.js`).
-- `src/data/` — Persistencia IndexedDB (`indexeddb-adapter.js`), cliente Supabase (`supabase-client.js`) con expiración máxima de 8 horas y repositorio (`repository.js`).
-- `src/ui/` — Animador del personaje (`character.js`), gráficos SVG (`charts.js`), vistas Etapas 1–6 y modales (`modals.js`).
-- `supabase/schema.sql` — Tablas Etapa 1 + RLS.
-- `supabase/stage2_expenses_budgets.sql` — Tablas Etapa 2 + RLS.
-- `supabase/stage3_planning_modules.sql` — Tablas Etapa 3 + RLS.
-- `supabase/stage5_automation.sql` — Tablas Etapa 5 (`recurring_rules`, `recurring_occurrences`, `monthly_closures`, `reminder_preferences`) + RLS.
+- `src/data/` — Persistencia IndexedDB (`indexeddb-adapter.js`), cliente Supabase (`supabase-client.js`) y repositorio (`repository.js`).
+- `src/ui/` — Animador del personaje (`character.js`), gráficos SVG (`charts.js`), vistas Etapas 1–7 y modales (`modals.js`).
+- `supabase/schema.sql`, `stage2_expenses_budgets.sql`, `stage3_planning_modules.sql`, `stage5_automation.sql`, `stage7_assistant.sql` — Esquemas y políticas RLS por usuario.
 - `tests/` — Pruebas unitarias y E2E en Playwright (Chromium Android/Escritorio y WebKit iPhone).
 
 ## Despliegue en Supabase y Cloudflare Pages
 
 1. **Supabase**:
-   - No se requieren nuevas tablas para la Etapa 6 (el patrón 3×3 y las Passkeys permanecen estrictamente locales en el dispositivo).
    - Ejecuta en orden en el **SQL Editor** de tu proyecto Supabase si aún no lo hiciste:
      1. `supabase/schema.sql` (Etapa 1)
      2. `supabase/stage2_expenses_budgets.sql` (Etapa 2)
      3. `supabase/stage3_planning_modules.sql` (Etapa 3)
      4. `supabase/stage5_automation.sql` (Etapa 5)
+     5. `supabase/stage7_assistant.sql` (Etapa 7)
    - En **Supabase Auth → Authentication → Sessions**, puedes opcionalmente alinear *Time-box user sessions* a `8h` (`28800` segundos) en el servidor como refuerzo adicional a la validación cliente de 8 horas.
    - Configura la **Project URL** y la **clave pública (`anon` / `publishable`)** en `src/config.js` o desde el botón de cuenta dentro de la aplicación. Nunca expongas `service_role`.
 2. **Pruebas locales**:
-   - `npm run test:unit` — Ejecuta todas las pruebas unitarias y de sincronización (Etapas 1 a 6).
-   - `npm run test:e2e` — Ejecuta las suites E2E de Etapas 1 a 6 en Chromium (Android y Escritorio) y WebKit (iPhone).
+   - `npm run test:unit` — Ejecuta todas las pruebas unitarias y de sincronización (Etapas 1 a 7).
+   - `npm run test:e2e` — Ejecuta las suites E2E de Etapas 1 a 7 en Chromium (Android y Escritorio) y WebKit (iPhone).

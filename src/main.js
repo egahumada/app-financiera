@@ -20,6 +20,12 @@ import {
   buildFinancialReport,
 } from './domain/finance.js';
 import {
+  answerAssistantQuery,
+  buildAssistantFinancialContext,
+  parseWhatIfFromQuery,
+  sanitizeUserQuery,
+} from './domain/assistant.js';
+import {
   closeModal,
   openAccountModal,
   openBillModal,
@@ -61,6 +67,7 @@ import { renderProyeccionView } from './ui/views/proyeccion.js';
 import { renderRecordatoriosView } from './ui/views/recordatorios.js';
 import { renderRecurrentesView } from './ui/views/recurrentes.js';
 import { renderSeguridadView } from './ui/views/seguridad.js';
+import { renderAsistenteView } from './ui/views/asistente.js';
 
 const initialMonthKey = getCurrentMonthKey();
 
@@ -104,6 +111,19 @@ const uiState = {
   },
   expandedHistoryPeriodId: null,
   securityStatus: null,
+  assistantSubTab: 'chat',
+  assistantActiveConvId: null,
+  assistantIsAnalyzing: false,
+  assistantWhatIfInput: {
+    horizonMonths: 6,
+    expenseReductionAmount: 0,
+    extraMonthlySavings: 0,
+    debtPrepaymentAmount: 0,
+    incomeChangeAmount: 0,
+    oneTimeIncomeAmount: 0,
+    unexpectedExpenseAmount: 0,
+    notes: [],
+  },
   state: null,
 };
 
@@ -589,6 +609,51 @@ function renderActiveView({ preserveSearchFocus = false, preserveFocusId = null 
       cloudStatus,
       pwaStatus: getPwaStatus(),
     });
+  } else if (uiState.tab === 'asistente') {
+    main.innerHTML = renderAsistenteView({
+      state: uiState.state,
+      subTab: uiState.assistantSubTab,
+      activeConversationId: uiState.assistantActiveConvId,
+      isAnalyzing: uiState.assistantIsAnalyzing,
+      whatIfInput: uiState.assistantWhatIfInput,
+    });
+    if (focusElId) {
+      const el = document.getElementById(focusElId);
+      el?.focus();
+    }
+  }
+}
+
+async function runAssistantQuestion(rawText) {
+  if (security.isLocked) {
+    throw new Error('Desbloquea la aplicación para consultar al asistente.');
+  }
+  const cleanUserText = sanitizeUserQuery(rawText);
+  uiState.tab = 'asistente';
+  uiState.assistantSubTab = 'chat';
+  uiState.assistantIsAnalyzing = true;
+  renderActiveView();
+
+  try {
+    const reply = answerAssistantQuery({
+      query: cleanUserText,
+      state: uiState.state,
+      security,
+    });
+    const saved = await repo.appendAssistantExchange({
+      conversationId: uiState.assistantActiveConvId,
+      userText: cleanUserText,
+      assistantReply: reply,
+    });
+    uiState.assistantActiveConvId = saved.conversation.id;
+    uiState.state = await repo.getState();
+  } finally {
+    uiState.assistantIsAnalyzing = false;
+    renderActiveView();
+    const box = document.querySelector('[data-testid="assistant-messages"]');
+    if (box) {
+      box.scrollTop = box.scrollHeight;
+    }
   }
 }
 
@@ -1508,6 +1573,87 @@ async function handleAction(target) {
       await deferredInstallPrompt.userChoice;
       deferredInstallPrompt = null;
       renderActiveView();
+      return;
+    }
+
+    if (action === 'assistant-subtab') {
+      uiState.tab = 'asistente';
+      uiState.assistantSubTab = target.dataset.assistantSubtab || 'chat';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'assistant-new-conversation') {
+      if (security.isLocked) return;
+      const conv = await repo.createAssistantConversation({ title: 'Nueva consulta financiera' });
+      uiState.assistantActiveConvId = conv.id;
+      uiState.assistantSubTab = 'chat';
+      uiState.state = await repo.getState();
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'assistant-select-conversation') {
+      uiState.assistantActiveConvId = target.dataset.conversationId || null;
+      uiState.assistantSubTab = 'chat';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'assistant-delete-conversation') {
+      const convId = target.dataset.conversationId;
+      if (!convId) return;
+      if (!confirm('¿Eliminar esta conversación del historial?')) return;
+      await repo.deleteAssistantConversation(convId);
+      if (uiState.assistantActiveConvId === convId) {
+        uiState.assistantActiveConvId = null;
+      }
+      uiState.state = await repo.getState();
+      renderActiveView();
+      showToast('Conversación eliminada.', { type: 'info' });
+      return;
+    }
+
+    if (action === 'assistant-faq') {
+      const q = target.dataset.faqQuery;
+      if (!q) return;
+      await runAssistantQuestion(q);
+      return;
+    }
+
+    if (action === 'assistant-whatif-preset') {
+      const presetQuery = target.dataset.presetQuery || '';
+      const ctx = buildAssistantFinancialContext(uiState.state);
+      const parsed = parseWhatIfFromQuery(presetQuery, ctx);
+      uiState.assistantWhatIfInput = {
+        horizonMonths: parsed.horizonMonths || 6,
+        expenseReductionAmount: parsed.expenseReductionAmount || 0,
+        extraMonthlySavings: parsed.extraMonthlySavings || 0,
+        debtPrepaymentAmount: parsed.debtPrepaymentAmount || 0,
+        incomeChangeAmount: parsed.incomeChangeAmount || 0,
+        oneTimeIncomeAmount: parsed.oneTimeIncomeAmount || 0,
+        unexpectedExpenseAmount: parsed.unexpectedExpenseAmount || 0,
+        extraDebtMonthlyPayment: parsed.extraDebtMonthlyPayment || 0,
+        notes: parsed.notes || [],
+      };
+      uiState.assistantSubTab = 'whatif';
+      renderActiveView();
+      return;
+    }
+
+    if (action === 'assistant-whatif-reset') {
+      uiState.assistantWhatIfInput = {
+        horizonMonths: 6,
+        expenseReductionAmount: 0,
+        extraMonthlySavings: 0,
+        debtPrepaymentAmount: 0,
+        incomeChangeAmount: 0,
+        oneTimeIncomeAmount: 0,
+        unexpectedExpenseAmount: 0,
+        extraDebtMonthlyPayment: 0,
+        notes: [],
+      };
+      renderActiveView();
     }
   } catch (err) {
     console.error(err);
@@ -1564,6 +1710,29 @@ function bindEvents() {
       const raw = Number(event.target.value);
       uiState.simulatorScenario[simField] = Number.isFinite(raw) ? raw : 0;
       renderActiveView({ preserveFocusId: event.target.id });
+      return;
+    }
+
+    const wiField = event.target?.dataset?.whatifInput;
+    if (wiField) {
+      const raw = Number(event.target.value);
+      uiState.assistantWhatIfInput[wiField] = Number.isFinite(raw) ? raw : 0;
+      uiState.assistantWhatIfInput.notes = [];
+      renderActiveView({ preserveFocusId: event.target.id });
+    }
+  });
+
+  appMain?.addEventListener('submit', async (event) => {
+    const form = event.target;
+    if (form?.id === 'assistant-chat-form') {
+      event.preventDefault();
+      const input = form.querySelector('#assistant-query-input');
+      const rawQuery = input?.value || '';
+      try {
+        await runAssistantQuestion(rawQuery);
+      } catch (err) {
+        showToast(err.message || 'No se pudo procesar tu consulta.', { type: 'error' });
+      }
     }
   });
 
@@ -1678,6 +1847,13 @@ function bindEvents() {
           type: 'success',
         });
       });
+      return;
+    }
+
+    const wiSelect = event.target?.dataset?.whatifSelect;
+    if (wiSelect === 'horizonMonths') {
+      uiState.assistantWhatIfInput.horizonMonths = Number(event.target.value) || 6;
+      renderActiveView();
     }
   });
 

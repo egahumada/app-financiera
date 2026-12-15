@@ -147,6 +147,8 @@ export class FinanceRepository {
       recurringOccurrencesRaw,
       monthlyClosuresRaw,
       reminderPrefsRaw,
+      assistantConversationsRaw,
+      assistantMessagesRaw,
       activeMeta,
     ] = await Promise.all([
       this.storage.getAll('financial_periods'),
@@ -164,6 +166,8 @@ export class FinanceRepository {
       this.storage.getAll('recurring_occurrences'),
       this.storage.getAll('monthly_closures'),
       this.storage.getAll('reminder_preferences'),
+      this.storage.getAll('assistant_conversations'),
+      this.storage.getAll('assistant_messages'),
       this.storage.getByKey('meta', 'active_period_id'),
     ]);
 
@@ -282,6 +286,14 @@ export class FinanceRepository {
     const reminderPreferences = reminderPrefsRaw[0]
       ? { ...DEFAULT_REMINDER_PREFERENCES, ...reminderPrefsRaw[0] }
       : { ...DEFAULT_REMINDER_PREFERENCES };
+    const assistantConversations = [...(assistantConversationsRaw || [])].sort((a, b) =>
+      String(b.updated_at || b.created_at || '').localeCompare(
+        String(a.updated_at || a.created_at || '')
+      )
+    );
+    const assistantMessages = [...(assistantMessagesRaw || [])].sort((a, b) =>
+      String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    );
 
     const smartReminders = buildSmartReminders({
       activePeriod,
@@ -334,6 +346,8 @@ export class FinanceRepository {
       pendingOccurrencesCount,
       monthlyClosures,
       reminderPreferences,
+      assistantConversations,
+      assistantMessages,
       smartReminders,
       movements,
       periodComparison,
@@ -2290,6 +2304,127 @@ export class FinanceRepository {
   }
 
   // --------------------------------------------------------------------------
+  // ASISTENTE FINANCIERO — HISTORIAL DE CONVERSACIONES (SOLO LECTURA FINANCIERA)
+  // --------------------------------------------------------------------------
+
+  async createAssistantConversation({ title = 'Nueva consulta financiera' } = {}) {
+    const cleanTitle = String(title ?? '').trim().slice(0, 120) || 'Nueva consulta financiera';
+    const ts = nowISO();
+    const record = {
+      id: this.idGenerator(),
+      title: cleanTitle,
+      created_at: ts,
+      updated_at: ts,
+    };
+    await this.storage.put('assistant_conversations', record);
+    await this._cloudUpsert('assistant_conversations', [this._withUser(record)], 'id');
+    return record;
+  }
+
+  async appendAssistantExchange({
+    conversationId = null,
+    userText,
+    assistantReply,
+  } = {}) {
+    const cleanUserText = String(userText ?? '').trim();
+    if (!cleanUserText) {
+      throw new Error('Escribe una pregunta para consultar al asistente.');
+    }
+
+    let conversation = conversationId
+      ? await this.storage.getByKey('assistant_conversations', conversationId)
+      : null;
+
+    const ts = nowISO();
+    if (!conversation) {
+      conversation = {
+        id: this.idGenerator(),
+        title: cleanUserText.slice(0, 72),
+        created_at: ts,
+        updated_at: ts,
+      };
+    } else {
+      conversation = {
+        ...conversation,
+        title:
+          conversation.title === 'Nueva consulta financiera'
+            ? cleanUserText.slice(0, 72)
+            : conversation.title,
+        updated_at: ts,
+      };
+    }
+
+    const userMsg = {
+      id: this.idGenerator(),
+      conversation_id: conversation.id,
+      role: 'user',
+      content: cleanUserText.slice(0, 4000),
+      intent: assistantReply?.intent || null,
+      character_state: null,
+      metadata: {},
+      created_at: ts,
+      updated_at: ts,
+    };
+
+    const replyTs = new Date(Date.now() + 1).toISOString();
+    const assistantMsg = {
+      id: this.idGenerator(),
+      conversation_id: conversation.id,
+      role: 'assistant',
+      content: String(assistantReply?.summaryText || 'Sin respuesta generada.').slice(0, 4000),
+      intent: assistantReply?.intent || null,
+      character_state: assistantReply?.characterState || 'idle',
+      metadata: {
+        title: assistantReply?.title || null,
+        metrics: assistantReply?.metrics || [],
+        details: assistantReply?.details || [],
+        dataSources: assistantReply?.dataSources || [],
+        missingDataNote: assistantReply?.missingDataNote || null,
+        chartSpec: assistantReply?.chartSpec || null,
+        simulation: assistantReply?.simulation || null,
+        readOnly: true,
+      },
+      created_at: replyTs,
+      updated_at: replyTs,
+    };
+
+    await this.storage.put('assistant_conversations', conversation);
+    await this.storage.put('assistant_messages', userMsg);
+    await this.storage.put('assistant_messages', assistantMsg);
+
+    await this._cloudUpsert('assistant_conversations', [this._withUser(conversation)], 'id');
+    await this._cloudUpsert(
+      'assistant_messages',
+      [this._withUser(userMsg), this._withUser(assistantMsg)],
+      'id'
+    );
+
+    return { conversation, userMsg, assistantMsg };
+  }
+
+  async deleteAssistantConversation(conversationId) {
+    const existing = await this.storage.getByKey('assistant_conversations', conversationId);
+    if (!existing) return false;
+
+    const msgs = await this.storage.getByIndex(
+      'assistant_messages',
+      'conversation_id',
+      conversationId
+    );
+    for (const m of msgs) {
+      await this.storage.delete('assistant_messages', m.id);
+    }
+    await this.storage.delete('assistant_conversations', conversationId);
+    if (this._isCloudReady) {
+      await this._cloudDelete(
+        'assistant_conversations',
+        `id=eq.${encodeURIComponent(conversationId)}`
+      );
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
   // SINCRONIZACIÓN Y RESPALDO SUPABASE
   // --------------------------------------------------------------------------
 
@@ -2405,6 +2540,22 @@ export class FinanceRepository {
       }
     }
 
+    let stage7SchemaMissing = false;
+    let cloudAssistantConversations = [];
+    let cloudAssistantMessages = [];
+    try {
+      [cloudAssistantConversations, cloudAssistantMessages] = await Promise.all([
+        this.supabase.select('assistant_conversations', `${filter}`),
+        this.supabase.select('assistant_messages', `${filter}`),
+      ]);
+    } catch (err) {
+      if (err.status === 404 || /PGRST205|does not exist|not found/i.test(err.message)) {
+        stage7SchemaMissing = true;
+      } else {
+        throw err;
+      }
+    }
+
     const localPeriods = await this.storage.getAll('financial_periods');
     const localTemplates = await this.storage.getAll('bill_templates');
     const localIncomes = await this.storage.getAll('incomes');
@@ -2420,6 +2571,8 @@ export class FinanceRepository {
     const localRecurringOccurrences = await this.storage.getAll('recurring_occurrences');
     const localMonthlyClosures = await this.storage.getAll('monthly_closures');
     const localReminderPrefs = await this.storage.getAll('reminder_preferences');
+    const localAssistantConversations = await this.storage.getAll('assistant_conversations');
+    const localAssistantMessages = await this.storage.getAll('assistant_messages');
 
     // Si la nube está vacía y hay datos locales, respaldar los datos locales hacia Supabase
     if (cloudPeriods.length === 0 && localPeriods.length > 0) {
@@ -2533,6 +2686,23 @@ export class FinanceRepository {
           );
         }
         await this.storage.put('meta', { key: 'stage5_cloud_seeded', value: true });
+      }
+      if (!stage7SchemaMissing) {
+        if (localAssistantConversations.length) {
+          await this.supabase.upsert(
+            'assistant_conversations',
+            localAssistantConversations.map((c) => this._withUser(c)),
+            { onConflict: 'id' }
+          );
+        }
+        if (localAssistantMessages.length) {
+          await this.supabase.upsert(
+            'assistant_messages',
+            localAssistantMessages.map((m) => this._withUser(m)),
+            { onConflict: 'id' }
+          );
+        }
+        await this.storage.put('meta', { key: 'stage7_cloud_seeded', value: true });
       }
     } else if (cloudPeriods.length > 0) {
       // Sincronizar desde la nube hacia el caché local
@@ -2667,6 +2837,38 @@ export class FinanceRepository {
         await this.storage.put('meta', { key: 'stage5_cloud_seeded', value: true });
       }
 
+      if (!stage7SchemaMissing) {
+        const stage7SeededMeta = await this.storage.getByKey('meta', 'stage7_cloud_seeded');
+        const cloudStage7Empty =
+          cloudAssistantConversations.length === 0 && cloudAssistantMessages.length === 0;
+        const localHasStage7 =
+          localAssistantConversations.length > 0 || localAssistantMessages.length > 0;
+
+        if (cloudStage7Empty && localHasStage7 && !stage7SeededMeta?.value) {
+          if (localAssistantConversations.length) {
+            await this.supabase.upsert(
+              'assistant_conversations',
+              localAssistantConversations.map((c) => this._withUser(c)),
+              { onConflict: 'id' }
+            );
+          }
+          if (localAssistantMessages.length) {
+            await this.supabase.upsert(
+              'assistant_messages',
+              localAssistantMessages.map((m) => this._withUser(m)),
+              { onConflict: 'id' }
+            );
+          }
+        } else {
+          await this.storage.clearStore('assistant_messages');
+          await this.storage.clearStore('assistant_conversations');
+
+          await this.storage.putMany('assistant_conversations', cloudAssistantConversations);
+          await this.storage.putMany('assistant_messages', cloudAssistantMessages);
+        }
+        await this.storage.put('meta', { key: 'stage7_cloud_seeded', value: true });
+      }
+
       const activeMeta = await this.storage.getByKey('meta', 'active_period_id');
       if (!cloudPeriods.some((p) => p.id === activeMeta?.value)) {
         await this.storage.put('meta', { key: 'active_period_id', value: cloudPeriods[0].id });
@@ -2682,6 +2884,9 @@ export class FinanceRepository {
     }
     if (stage5SchemaMissing) {
       missingErrors.push('Falta ejecutar supabase/stage5_automation.sql');
+    }
+    if (stage7SchemaMissing) {
+      missingErrors.push('Falta ejecutar supabase/stage7_assistant.sql');
     }
 
     this._lastSyncAt = nowISO();
@@ -2707,6 +2912,8 @@ export class FinanceRepository {
       recurringOccurrences,
       monthlyClosures,
       reminderPreferences,
+      assistantConversations,
+      assistantMessages,
     ] = await Promise.all([
       this.storage.getAll('financial_periods'),
       this.storage.getAll('bill_templates'),
@@ -2723,11 +2930,13 @@ export class FinanceRepository {
       this.storage.getAll('recurring_occurrences'),
       this.storage.getAll('monthly_closures'),
       this.storage.getAll('reminder_preferences'),
+      this.storage.getAll('assistant_conversations'),
+      this.storage.getAll('assistant_messages'),
     ]);
     return JSON.stringify(
       {
         app: 'mi-control-financiero',
-        stage: 5,
+        stage: 7,
         exported_at: nowISO(),
         financial_periods: periods,
         bill_templates: templates,
@@ -2744,6 +2953,8 @@ export class FinanceRepository {
         recurring_occurrences: recurringOccurrences,
         monthly_closures: monthlyClosures,
         reminder_preferences: reminderPreferences,
+        assistant_conversations: assistantConversations,
+        assistant_messages: assistantMessages,
       },
       null,
       2

@@ -1,7 +1,7 @@
 // Adaptador de persistencia IndexedDB con respaldo en memoria para entornos de prueba Node.
 
 const DB_NAME = 'mi_control_financiero_db';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 
 const STORES = [
   { name: 'financial_periods', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
@@ -19,6 +19,8 @@ const STORES = [
   { name: 'recurring_occurrences', keyPath: 'id', indexes: [{ name: 'rule_id', keyPath: 'rule_id', unique: false }, { name: 'status', keyPath: 'status', unique: false }, { name: 'occurrence_key', keyPath: 'occurrence_key', unique: true }] },
   { name: 'monthly_closures', keyPath: 'id', indexes: [{ name: 'month_key', keyPath: 'month_key', unique: true }] },
   { name: 'reminder_preferences', keyPath: 'id', indexes: [] },
+  { name: 'assistant_conversations', keyPath: 'id', indexes: [{ name: 'updated_at', keyPath: 'updated_at', unique: false }] },
+  { name: 'assistant_messages', keyPath: 'id', indexes: [{ name: 'conversation_id', keyPath: 'conversation_id', unique: false }] },
   { name: 'meta', keyPath: 'key', indexes: [] },
 ];
 
